@@ -57,6 +57,11 @@ SCREEN_AUTO_QUANTILE_HIGH = 0.9995
 #: MAST-U fixed limits.  Minima that hold by definition:
 #:   betap, betat   positive-definite (pressure over field energy)
 #:   nhat           a density; now 1e-20 * ANE/DENSITY, not Greenwald-normalised
+#: Geometry (lengths / R0 = 0.85 m), each removing 0 event rows on
+#: feat_EPM_NoGWdens (237473 rows, 885 events):
+#:   rmin_min 0.2   centre column sits at ~0.30; catches zero-filled slices
+#:   rmax_min 0.5   real outer edges start at ~0.8; same zero-filled slices
+#:   aspr 1..10     a < R0 by geometry; > 10 is a < 8.5 cm, a bad boundary
 #: Judgement, provisional:
 #:   nhat_max 10    removes the 1e4-3.5e5 tail (units / fringe jumps)
 #:   chisq, error   DIII-D's 90 and 5e-3, adopted pending the screening report
@@ -75,10 +80,23 @@ MASTU_FIXED_LIMITS = {
     "betat_min": 0.0,
     "nhat_min": 0.0,
     "nhat_max": 10.0,
+    "rmin_min": 0.2,
+    "rmax_min": 0.5,
+    "aspr_min": 1.0,
+    "aspr_max": 10.0,
 }
 
 #: MAST-U counterpart of SCREEN_MANUAL_LIMITS, used by --limits auto
 MASTU_MANUAL_LIMITS = dict(MASTU_FIXED_LIMITS)
+
+#: Shot-level screening (not in DIII-D).  A shot in which more than
+#: SHOT_FAIL_FRAC of the rows fail the limits on these features is dropped
+#: whole: a diagnostic that is wrong for most of a shot is not trusted on the
+#: rows that happen to pass.  On feat_EPM_NoGWdens the bad-nhat shots are bad
+#: from their first slice (ANE off by 1e2-1e5, or <= 0 throughout), so this
+#: removes shots, not the end of event shots.
+SHOT_SCREEN_FEATURES = ("nhat",)
+SHOT_FAIL_FRAC = 0.5
 
 
 def quantile_limits(X, Xnames, qa=SCREEN_AUTO_QUANTILE_LOW,
@@ -119,6 +137,18 @@ def apply_screening(X, Xnames, scr=None):
         if ("%s_max" % x) in scr.keys():
             ok = np.logical_and(ok, X[:, Xnames.index(x)] <= scr["%s_max" % x])
     return ok
+
+
+def shot_screening(X, Xnames, S, scr, features=SHOT_SCREEN_FEATURES,
+                   frac=SHOT_FAIL_FRAC):
+    """(keep, shots): keep is False on every row of a shot in which more than
+    `frac` of the rows fail scr's limits on `features`; shots lists them."""
+    sub = {k: v for k, v in scr.items() if k[:-4] in features}
+    if not sub:
+        return np.ones(X.shape[0], bool), []
+    fail = ~apply_screening(X, Xnames, sub)
+    bad = [s for s in np.unique(S) if fail[S == s].mean() > frac]
+    return ~np.isin(S, bad), bad
 
 
 def unknown_keys(scr, Xnames):

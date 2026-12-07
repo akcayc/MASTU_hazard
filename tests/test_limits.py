@@ -42,6 +42,14 @@ def main():
     check("MAST-U fixed set has no q limits (signed q)",
           not any(k_.startswith(("q0", "q95", "q33", "q67", "dq67"))
                   for k_ in TL.MASTU_FIXED_LIMITS))
+    Xs = np.array([[1.0], [2.0], [50.0], [60.0], [1.0], [70.0], [1.0]])
+    Ss = np.array([1, 1, 2, 2, 2, 3, 3])
+    k, bad = TL.shot_screening(Xs, ["nhat"], Ss, {"nhat_max": 10.0})
+    check("shot rule: > half failing drops the whole shot, half does not",
+          bad == [2] and list(k) == [True, True, False, False, False, True, True])
+    k, bad = TL.shot_screening(Xs, ["nhat"], Ss, {"other_max": 10.0})
+    check("shot rule: no limit on its features, nothing dropped",
+          k.all() and bad == [])
     return 0 if ok else 1
 
 

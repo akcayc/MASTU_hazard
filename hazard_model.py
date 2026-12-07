@@ -39,7 +39,9 @@ What carries over from DIII-D, and what does not:
     top (not in DIII-D).  As in DIII-D, chisq and error stay in the table so
     they can be screened, and are never model features; and a failing row is
     simply dropped -- an event row too, which leaves that shot censored a
-    slice early, so the report counts event rows per limit.
+    slice early, so the report counts event rows per limit.  Added: a shot in
+    which more than half the rows fail the nhat limits is dropped whole
+    (tabular_limits.shot_screening).
   * Not ported yet: SHAP, elimination paths.
 
 Rows: EPM alone, those with every column finite (merge_pair's usable1,
@@ -156,9 +158,17 @@ def load_table(path, exclude=(), features=False, limits="none", set_limits=None)
     bad = TL.unknown_keys(scr, allnames)
     if bad:
         print(f"  note: limits naming no column, ignored: {bad}")
-    keep = TL.apply_screening(Xall, allnames, scr=scr)
+    keep_row = TL.apply_screening(Xall, allnames, scr=scr)
+    keep_shot, shots_out = TL.shot_screening(Xall, allnames, S, scr)
+    keep = keep_row & keep_shot
     d["limits"] = {"mode": limits, "values": scr}
     d["screening"] = TL.screening_report(Xall, Y, S, allnames, scr)
+    extra = keep_row & ~keep_shot          # rows lost only to the shot rule
+    d["shot_screening"] = {"features": list(TL.SHOT_SCREEN_FEATURES),
+                           "frac": TL.SHOT_FAIL_FRAC, "shots": list(shots_out),
+                           "rows": int(extra.sum()),
+                           "events": int(Y[extra].sum()),
+                           "events_in_shots": int(Y[~keep_shot].sum())}
     d["screened"] = {"rows": int(Y.size), "events": int(Y.sum()),
                      "rows_kept": int(keep.sum()), "events_kept": int(Y[keep].sum())}
     X = Xall[np.ix_(keep, cols)]
@@ -324,6 +334,12 @@ def main():
     sc = d["screened"]
     print_screening(d["screening"], a.limits, sc["rows"], sc["events"],
                     sc["rows_kept"], sc["events_kept"])
+    ss = d["shot_screening"]
+    if ss["shots"]:
+        print(f"    shot rule: {len(ss['shots'])} shots with > "
+              f"{100 * ss['frac']:.0f}% of rows failing {ss['features']} dropped "
+              f"whole ({ss['events_in_shots']} event rows in them); "
+              f"{ss['rows']} rows, {ss['events']} event rows lost to it alone")
     if a.shuffle_targets:
         Y = rng.permutation(Y)
         print("  CONTROL: targets shuffled over rows")

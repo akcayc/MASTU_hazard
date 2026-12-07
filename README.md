@@ -696,10 +696,14 @@ survival likelihood and p(x) = h(x)·dt.
   on top; it is not in DIII-D. As in DIII-D, `chisq` and `error` stay in the
   table (`merge_pair` no longer drops them) so they can be screened, and are
   never model features. `MASTU_FIXED_LIMITS` sets betap, betat and nhat
-  minima of 0, an nhat maximum of 10, and DIII-D's chisq 90 / error 5e-3
-  maxima (provisional); DIII-D's other values are tokamak values, and its q limits assume q > 0, while MAST-U q is signed. The rest
-  is to be chosen from `feature_diagnostics.py`. The limits applied and the
-  per-limit counts are saved in the results pickle.
+  minima of 0, an nhat maximum of 10, DIII-D's chisq 90 / error 5e-3 maxima
+  (provisional), and geometry bounds (`rmin` > 0.2, `rmax` > 0.5, `aspr`
+  in (1, 10]) that remove no event rows. DIII-D's other values are tokamak
+  values, and its q limits assume q > 0, while MAST-U q is signed. Not in
+  DIII-D: a shot in which more than half the rows fail the nhat limits is
+  dropped whole (`shot_screening`); the bad-density shots are bad from their
+  first slice. The limits applied and the per-limit and shot-rule counts are
+  saved in the results pickle.
 
 The results pickle holds every fold, the out-of-fold predictions (each row
 predicted by a model that never saw its shot), gain importances, the
