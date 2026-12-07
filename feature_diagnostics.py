@@ -7,7 +7,8 @@ Writes two figures and prints one table:
   <tag>_box.png   one box per feature, all rows (left) and the last pre-event
                   rows (right); whiskers at 1.5 IQR, fliers drawn
   <tag>_hist.png  histograms over each feature's full finite range with LOG
-                  counts, so a handful of wild slices stays visible; event rows
+                  counts, so a handful of wild slices stays visible (and log x for
+                  error, chisq and nhat, whose bulk sits decades below the tail); event rows
                   overlaid; dotted grey at the 0.05% / 99.95% quantiles that
                   DIII-D's --limits auto uses, dashed red at DIII-D's fixed
                   limits (tabular_limits.STANDARD_FIXED_LIMITS) -- DIII-D
@@ -33,6 +34,10 @@ import tabular_limits as TL
 #: auto quantiles, from the shared port.  Reference lines only.
 DIIID_FIXED_LIMITS = TL.STANDARD_FIXED_LIMITS
 Q_LO, Q_HI = TL.SCREEN_AUTO_QUANTILE_LOW, TL.SCREEN_AUTO_QUANTILE_HIGH
+
+#: features histogrammed on a log x axis: positive by construction, with the
+#: bulk orders of magnitude below the tail.  Rows <= 0 are counted on the panel.
+LOGX = {"error", "chisq", "nhat"}
 
 
 def load(path, table=False):
@@ -134,14 +139,28 @@ def plot_hist(X, ev, names, path, title, bins=80):
             a.text(0.5, 0.5, "no finite values", ha="center", transform=a.transAxes)
             continue
         v = x[fin]
-        lo, hi = v.min(), v.max()
-        if lo == hi:
-            lo, hi = lo - 0.5, hi + 0.5
-        edges = np.linspace(lo, hi, bins + 1)
+        logx = n in LOGX and (v > 0).any()
+        if logx:
+            npos = int((v <= 0).sum())
+            lo, hi = v[v > 0].min(), v[v > 0].max()
+            if lo == hi:
+                lo, hi = lo / 2, hi * 2
+            edges = np.geomspace(lo, hi, bins + 1)
+            if npos:
+                a.text(0.02, 0.95, f"{npos} rows <= 0 not shown", fontsize=6,
+                       va="top", transform=a.transAxes)
+        else:
+            lo, hi = v.min(), v.max()
+            if lo == hi:
+                lo, hi = lo - 0.5, hi + 0.5
+            edges = np.linspace(lo, hi, bins + 1)
         a.hist(v, edges, color="C0", alpha=0.8, label="all")
         if (fin & ev).any():
             a.hist(x[fin & ev], edges, color="C3", alpha=0.9, label="event")
         a.set_yscale("log")
+        if logx:
+            a.set_xscale("log")
+            a.set_title(n + " (log x)", fontsize=9)
         for q in np.quantile(v, [Q_LO, Q_HI]):
             a.axvline(q, color="0.4", ls=":", lw=1)
         for k in ("_min", "_max"):

@@ -54,13 +54,14 @@ DIIID_MANUAL_LIMITS = {
 SCREEN_AUTO_QUANTILE_LOW = 0.0005
 SCREEN_AUTO_QUANTILE_HIGH = 0.9995
 
-#: MAST-U fixed limits.  Only what holds by definition is set:
+#: MAST-U fixed limits.  Minima that hold by definition:
 #:   betap, betat   positive-definite (pressure over field energy)
 #:   nhat           a density; now 1e-20 * ANE/DENSITY, not Greenwald-normalised
+#: Judgement, provisional:
+#:   nhat_max 10    removes the 1e4-3.5e5 tail (units / fringe jumps)
+#:   chisq, error   DIII-D's 90 and 5e-3, adopted pending the screening report
 #: Deliberately NOT set until feature_diagnostics.py has been read on real
 #: data:
-#:   chisq, error   EPM's scales are not EFIT's; DIII-D's 90 and 5e-3 do not port
-#:   nhat_max       DIII-D's 2.0 was a Greenwald fraction
 #:   q0, q95, q33, q67, dq67
 #:                  SIGNED in our features (featurize_qpsi takes no abs) and
 #:                  MAST-U q can be negative (left-handed), so DIII-D's
@@ -68,6 +69,8 @@ SCREEN_AUTO_QUANTILE_HIGH = 0.9995
 #:   pres*          same normalisation as DIII-D, but the bounds are DIII-D's
 #:                  judgement on DIII-D distributions
 MASTU_FIXED_LIMITS = {
+    "chisq_max": 90.0,
+    "error_max": 5.0e-3,
     "betap_min": 0.0,
     "betat_min": 0.0,
     "nhat_min": 0.0,

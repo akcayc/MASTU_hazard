@@ -24,7 +24,6 @@ event-count figure (brmEventsCounter / blmEventsCounter).
 
 import argparse
 import os
-import os
 import numpy as np
 import pandas as pd
 
@@ -245,7 +244,7 @@ def main():
                    fontsize=fs["axis"])
     # "detected", not "tearing-mode": no crossing has yet been checked
     # against a known mode (the truth set)
-    fig.text(0.125, 0.958, "Poissible events vs threshold amplitude",
+    fig.text(0.125, 0.958, "Possible events vs threshold amplitude",
              color=INK, fontsize=fs["title"], fontweight="semibold", ha="left")
     series = f" ({', '.join(labels)})" if direct else ""
     fig.text(0.125, 0.922, f"OMAHA ladders{series}, {nshots} MAST-U shots - "

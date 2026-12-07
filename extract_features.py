@@ -20,8 +20,9 @@ and none is obvious from the feature list:
   5. Units are asserted, not trusted.
   6. Time bases are asserted equal across signals -- no silent interpolation.
   7. R0 is asserted constant, and every length is divided by it.
-  8. `error`, `chisq` and `glitch` are carried but are reconstruction quality,
-     not physics.  Screening uses them; the model should not.
+  8. `error` and `chisq` are carried but are reconstruction quality, not
+     physics.  Screening uses them; the model does not.  `glitch` (the
+     Shafranov residual) is a model feature, as in DIII-D.
   9. ipsign / btsign are recorded, unused -- they are what the toroidal
      handedness question needs.
 
