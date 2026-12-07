@@ -2,7 +2,8 @@
 #
 # One MAST-U tearing-mode hazard study, end to end.
 #
-#   ./run-study.sh <folder> [coherence-gate] [threshold-gauss] [--amp-form centroid|perbin]
+#   ./run-study.sh <folder> [coherence-gate] [threshold-gauss]
+#                  [--amp-form centroid|perbin] [--env FILE]
 #
 # EXAMPLE (a gate sensitivity scan, the analogue of DIII-D's POINT-A..F):
 #   ./run-study.sh GATE-055 0.55
@@ -15,7 +16,8 @@
 # The parameters are pinned to the folder on first run and checked on every
 # later run: a mismatch is a hard error, so one folder cannot mix settings.
 #
-# Env:
+# Env (set in the shell, or as plain VAR=value lines in a FILE given with
+# --env; study.env.example is a template):
 #   SHOT_MIN, SHOT_MAX   shot range            (default 47000 47100)
 #   WORKERS              extraction threads    (default 8)
 #   N_DETECT             |n| values to sweep   (default "1 2 3")
@@ -23,16 +25,24 @@
 #                        feature harvest (default: the first)
 #   PARALLEL_TAGS        true -> harvest EPM and EPQ concurrently
 #
+# --env FILE is sourced before the defaults apply.  A variable the file sets
+# wins over the same variable in the shell, so a stale export cannot leak
+# in.  Leave one out of the file to set it per run on the command line:
+#   PRIMARY_N=2 ./run-study.sh <folder> 0.8 --env study.env
+#
 set -euo pipefail
 
 # --amp-form may sit anywhere among the arguments; the rest stay positional.
 # "centroid" is Giovannozzi's Ba and the default; "perbin" is DIII-D's.
 AMP_FORM=centroid
+ENV_FILE=
 _pos=()
 while [[ $# -gt 0 ]]; do
   case $1 in
     --amp-form)    AMP_FORM=${2:?--amp-form needs a value}; shift 2 ;;
     --amp-form=*)  AMP_FORM=${1#*=}; shift ;;
+    --env)         ENV_FILE=${2:?--env needs a file}; shift 2 ;;
+    --env=*)       ENV_FILE=${1#*=}; shift ;;
     *)             _pos+=("$1"); shift ;;
   esac
 done
@@ -44,8 +54,15 @@ case $AMP_FORM in
 esac
 
 if [[ $# -lt 1 ]]; then
-  sed -n '2,22p' "$0" | sed 's/^# \?//'
+  awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
   exit 1
+fi
+
+if [[ -n $ENV_FILE ]]; then
+  [[ -f $ENV_FILE ]] || { echo "ERROR: --env $ENV_FILE: no such file" >&2; exit 1; }
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  echo "sourced $ENV_FILE"
 fi
 
 folder=$1

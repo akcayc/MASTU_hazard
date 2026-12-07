@@ -76,8 +76,10 @@ Everything at once:
 Each stage is skipped if its output exists, so a rerun resumes. Parameters are
 pinned to the folder on first run and checked on every later one — a mismatched
 gate is a hard error, so a folder cannot mix settings. `PARALLEL_TAGS=true`
-harvests EPM and EPQ concurrently; `SHOT_MIN`, `SHOT_MAX`, `WORKERS` and
-`N_DETECT` are environment overrides.
+harvests EPM and EPQ concurrently; `SHOT_MIN`, `SHOT_MAX`, `WORKERS`,
+`N_DETECT` and `PRIMARY_N` are environment overrides. `--env FILE` sources
+them from a file instead (`study.env.example` is a template); a variable
+the file sets wins over the shell's.
 
 Three folders give the gate sensitivity scan, the analogue of DIII-D's
 `POINT-A` … `POINT-F`:
