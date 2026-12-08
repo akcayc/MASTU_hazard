@@ -7,6 +7,9 @@ discrete-time survival likelihood: the model's p(x) is the probability of
 onset within the next slice, h(x)*dt.
 
     python hazard_model.py --features feat_EPM.pickle --out hazard_EPM.pickle
+    python hazard_model.py --features feat_EPM.pickle --out hazard_EPM.pickle --shap
+
+With --out, everything printed is also written to <out>_report.txt.
 
 --features stacks the harvest pickle itself (merge_pair.build_table), so an
 EPM-only run needs no merged file; --table reads a merge_pair output instead,
@@ -42,7 +45,14 @@ What carries over from DIII-D, and what does not:
     slice early, so the report counts event rows per limit.  Added: a shot in
     which more than half the rows fail the nhat limits is dropped whole
     (tabular_limits.shot_screening).
-  * Not ported yet: SHAP, elimination paths.
+  * SHAP (--shap): DIII-D's --outer-evaluation-shaps.  xgboost's own TreeSHAP
+    (pred_contribs), not the shap package.  Each row is explained by the
+    fold model that never saw its shot, as oof is predicted, and the values
+    are averaged over the repeats (DIII-D keeps every repeat).  Additive in
+    log-odds: per row, the features' values plus the bias column sum to the
+    margin f, averaged over repeats.  X is then stored too, for
+    hazard_predict's dependence plots.
+  * Not ported yet: elimination paths.
 
 Rows: EPM alone, those with every column finite (merge_pair's usable1,
 DIII-D's complete subset), then those passing the screen.
@@ -58,6 +68,8 @@ control that should.
 """
 
 import argparse
+import contextlib
+import os
 import pickle
 import time
 
@@ -65,6 +77,7 @@ import numpy as np
 
 import merge_pair as MP
 import tabular_limits as TL
+import tee
 
 try:
     import xgboost as xgb
@@ -253,6 +266,23 @@ def evaluate(X, Y, S, params, outer_k, inner_k, repeats, max_rounds, rng,
     return folds, oof
 
 
+def oof_shap(folds, X, S, repeats, threads=8):
+    """Out-of-fold SHAP values, mean over the repeats: rows x (features + 1),
+    the last column the bias.  Each fold's stored booster explains the rows
+    whose shots it was not trained on; within one repeat that is exactly one
+    fold per row, which is asserted."""
+    phi = np.zeros((X.shape[0], X.shape[1] + 1))
+    seen = np.zeros(X.shape[0], int)
+    for f in folds:
+        te = np.flatnonzero(~np.isin(S, f["train_shots"]))
+        bst = load_model(f["model"])
+        bst.set_param({"nthread": threads})
+        phi[te] += bst.predict(xgb.DMatrix(X[te]), pred_contribs=True)
+        seen[te] += 1
+    assert np.all(seen == repeats), "a row explained other than once per repeat"
+    return (phi / repeats).astype(np.float32)
+
+
 def summarize(folds, names, Y, dt):
     d = np.array([f["llikl"] - f["llikl0"] for f in folds])
     rows = np.array([f["rows"] for f in folds])
@@ -288,7 +318,10 @@ def main():
     src.add_argument("--features", help="harvest pickle (feat_EPM.pickle); "
                                         "stacked here")
     src.add_argument("--table", help="merge_pair output (merged.pickle)")
-    p.add_argument("--out", help="results pickle")
+    p.add_argument("--out", help="results pickle; the printout also goes to "
+                                  "<out>_report.txt")
+    p.add_argument("--shap", action="store_true",
+                   help="out-of-fold SHAP values, mean over repeats; stores X too")
     p.add_argument("--outer-k", type=int, default=8)
     p.add_argument("--inner-k", type=int, default=3)
     p.add_argument("--repeats", type=int, default=1,
@@ -312,7 +345,13 @@ def main():
     p.add_argument("--min-child-weight", type=float,
                    default=PARAMS["min_child_weight"])
     a = p.parse_args()
+    rep = (tee.report(os.path.splitext(a.out)[0] + "_report.txt") if a.out
+           else contextlib.nullcontext())
+    with rep:
+        return run(a)
 
+
+def run(a):
     if xgb is None:
         raise SystemExit("xgboost is not installed:  pip install --user xgboost")
     rng = np.random.default_rng(a.seed)
@@ -350,6 +389,14 @@ def main():
     folds, oof = evaluate(X, Y, S, params, a.outer_k, a.inner_k, a.repeats,
                           a.max_rounds, rng)
     summ = summarize(folds, names, Y, d.get("dt"))
+    phi = None
+    if a.shap:
+        t0 = time.time()
+        phi = oof_shap(folds, X, S, a.repeats, a.threads)
+        print(f"\n  SHAP: out of fold, mean over {a.repeats} repeat(s), "
+              f"{phi.shape[0]} rows x {phi.shape[1]} (features + bias), "
+              f"{time.time() - t0:.0f} s"
+              + ("" if a.out else "  (no --out: not stored)"))
 
     if a.out:
         with open(a.out, "wb") as fh:
@@ -358,7 +405,10 @@ def main():
                          "summary": summ, "provenance": d.get("provenance"),
                          "limits": d["limits"], "screening": d["screening"],
                          "dt": d.get("dt"), "tag": d.get("tag1"),
-                         "table": path, "xgboost": xgb.__version__}, fh,
+                         "table": path, "xgboost": xgb.__version__,
+                         "shap": phi,
+                         "shap_names": names + ["bias"] if a.shap else None,
+                         "X": X.astype(np.float32) if a.shap else None}, fh,
                         protocol=pickle.HIGHEST_PROTOCOL)
         print(f"\n  wrote {a.out}")
     return 0

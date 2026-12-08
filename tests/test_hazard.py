@@ -62,6 +62,28 @@ def main():
     top = max(summ["gain_share"], key=summ["gain_share"].get)
     check(f"x0 ranked first (got {top})", top == "x0")
 
+    # out-of-fold SHAP, mean over 2 repeats: additive to the margin, and x0 first
+    folds2, oof2 = HM.evaluate(X, Y, S, par, 4, 3, 2, 300,
+                               np.random.default_rng(5), verbose=False)
+    phi = HM.oof_shap(folds2, X, S, 2, threads=2)
+    check("SHAP: rows x (features + bias), all finite",
+          phi.shape == (Y.size, X.shape[1] + 1) and np.all(np.isfinite(phi)))
+    marg = np.zeros(Y.size)
+    for f in folds2:
+        te_ = np.flatnonzero(~np.isin(S, f["train_shots"]))
+        marg[te_] += HM.load_model(f["model"]).predict(
+            HM.xgb.DMatrix(X[te_]), output_margin=True) / 2
+    check(f"SHAP sums to the mean margin (max err {np.abs(phi.sum(1) - marg).max():.1e})",
+          np.allclose(phi.sum(1), marg, atol=1e-3))
+    imp = np.mean(np.abs(phi[:, :-1]), 0)
+    check(f"SHAP ranks x0 first (mean |SHAP| {imp.round(3).tolist()})",
+          int(np.argmax(imp)) == 0)
+    try:
+        HM.oof_shap(folds2, X, S, 3, threads=2)
+        check("SHAP: a wrong repeat count is caught", False)
+    except AssertionError:
+        check("SHAP: a wrong repeat count is caught", True)
+
     # --features: per-shot records stacked by merge_pair.build_table
     import os, pickle, tempfile
     recs = []

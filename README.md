@@ -42,7 +42,8 @@ recomputation over the database.
 | `extract_features.py` | EPM/EPQ descriptor extraction; `--probe` checks node availability |
 | `extract_parallel.py` | Threaded, resumable driver for the above |
 | `hazard_model.py` | XGBoost discrete-time hazard model on `feat_EPM.pickle` or `merged.pickle`; shot-respecting CV |
-| `hazard_predict.py` | Held-out diagnostics of a fitted model: calibration, aligned hazard, shot separation, per-shot traces |
+| `hazard_predict.py` | Held-out diagnostics of a fitted model: calibration, aligned hazard, shot separation, per-shot traces, SHAP |
+| `tee.py` | Copies the printout of `hazard_model` / `hazard_predict` to a report file |
 | `tabular_limits.py` | Screening limits: the port of DIII-D's, plus `MASTU_FIXED_LIMITS` |
 | `feature_diagnostics.py` | Box plots, log-count histograms and a quantile table of every feature, against DIII-D's limits |
 | `check_ane_thomson.py` | One shot: is ANE/DENSITY a line integral or a line average? Tested against Thomson via the path-length scaling |
@@ -664,6 +665,7 @@ reconstruction quality, for screening only.
 
 ```bash
 python hazard_model.py --features feat_EPM.pickle --out hazard_EPM.pickle
+python hazard_model.py --features feat_EPM.pickle --out hazard_EPM.pickle --shap
 python hazard_model.py --features feat_EPM.pickle --shuffle-targets   # control
 python hazard_model.py --features feat_EPM.pickle --limits auto --set-limit nhat::5
 python hazard_model.py --table merged.pickle ...    # after pairing on EPQ
@@ -713,6 +715,14 @@ parameters and the table's provenance. Each fold also keeps its booster
 (`model`, raw bytes; `hazard_model.load_model`) and the shots it was trained
 on (`train_shots`, DIII-D's `model_keys`), for scoring shots later.
 
+With `--out`, the printout also goes to `<out>_report.txt`, headed by the
+command. `--shap` adds out-of-fold SHAP values (DIII-D's
+`--outer-evaluation-shaps`): xgboost's own TreeSHAP (`pred_contribs`), each
+row explained by the fold model that never saw its shot, averaged over the
+repeats, plus X itself for the dependence plots. They are log-odds
+contributions: per row, the features plus the bias column sum to the
+margin f. The pickle grows by two float32 arrays of rows × features.
+
 ## Diagnosing a fit: `hazard_predict.py`
 
 ```bash
@@ -720,7 +730,9 @@ python hazard_predict.py --pooled hazard_EPM.pickle --outdir pred_EPM --sample 3
 ```
 
 Everything is computed from the stored out-of-fold predictions, so it is a
-held-out test and needs no refit. Four figures and a printout:
+held-out test and needs no refit. Four figures and a printout, plus the
+SHAP figures when the model was run with `--shap`. The printout is also
+written to `<outdir>/<tag>_report.txt`.
 
 In short:
 
@@ -735,6 +747,8 @@ In short:
   will have one.
 - **Shots:** traces the predicted risk and survival probability through
   individual discharges, so you can see what the model does shot by shot.
+- **SHAP:** shows how much each feature moves the predicted risk, overall
+  and shot by shot, so you can see what the model is responding to.
 
 In detail:
 
@@ -750,7 +764,16 @@ In detail:
   are *missed*. The lowest-peak missed and highest-peak caught shots are
   printed (`--list N`) with a ready `--shots` line; every shot and its class
   (caught / missed / false alarm / quiet) goes to `<tag>_shot_peaks.csv`.
-- **shots:** h(t) and S(t) for `--shots`, or `--sample N` random shots of each kind.
+- **shots:** h(t) and S(t) for `--shots`, or `--sample N` random shots of each
+  kind. With SHAP, a panel under each shot traces its four largest
+  features; a feature keeps one colour in every shot (its global rank).
+- **SHAP** (`--shap` models only): mean |SHAP| per feature, printed beside
+  the gain share and drawn as `<tag>_shap_importance.png`; and
+  `<tag>_shap_dependence.pdf`, one page per feature in importance order,
+  SHAP against the feature's value with the running mean, the 10-90% band
+  and the event rows marked (DIII-D's `plot_smooth_shap`). Correlated
+  features share credit between them: SHAP describes the model, not the
+  plasma.
 
 `docs/hazard_calibration.tex` explains out-of-fold predictions and the
 calibration construction step by step.
@@ -770,7 +793,7 @@ would remove. chisq and error are included.
 
 Locked-mode detector (no counterpart to the DIII-D M-matrix path — the spectral
 detector cannot see a DC island, and the 1 kHz band floor excludes one by
-construction); the values of the screening limits for an ST; SHAP and
+construction); the values of the screening limits for an ST;
 feature-elimination for the hazard model; scoring
 new shots with the stored fold models.
 

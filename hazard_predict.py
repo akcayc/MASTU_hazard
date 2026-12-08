@@ -28,7 +28,16 @@ p = 1 - exp(-h dt)), not p/dt, which runs low by about p/2.
                 (caught / missed / false alarm / quiet), goes to
                 <tag>_shot_peaks.csv.
   shots         h(t) and survival S(t) = prod(1 - p) for --shots, or for
-                --sample N random event and N random censored shots.
+                --sample N random event and N random censored shots; with
+                SHAP, a panel under each with the shot's 4 largest features.
+  SHAP          only if hazard_model ran with --shap: mean |SHAP| per
+                feature (printed beside the gain share, and a bar chart),
+                and <tag>_shap_dependence.pdf, one page per feature in
+                importance order: SHAP against the feature's value, the
+                running mean and 10-90% band, event rows marked.  Values are
+                log-odds contributions to f, out of fold, mean over repeats.
+
+Everything printed also goes to <outdir>/<tag>_report.txt.
 
 The model files (per-fold boosters) are not used here; they are for running on
 new shots.
@@ -40,7 +49,14 @@ import pickle
 
 import numpy as np
 
+import tee
+
 EPS = 1e-12
+
+#: categorical slots, fixed order, never cycled (plot_ladder.SERIES)
+SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100",
+          "#e87ba4", "#008300", "#4a3aa7", "#e34948"]
+INK, INK3 = "#0b0b0b", "#8a8984"
 
 
 def rate(p, dt):
@@ -334,16 +350,117 @@ def plot_separation(pe, pc, a_uc, path, title, thr=None):
     plt.close(fig)
 
 
+# ----------------------------------------------------------------------- SHAP
+def shap_importance(phi, names):
+    """[(feature, mean |SHAP|)] over all rows, largest first; bias left out."""
+    m = np.mean(np.abs(phi[:, :len(names)]), axis=0)
+    return [(names[i], float(m[i])) for i in np.argsort(m)[::-1]]
+
+
+def print_shap(imp, gain_share, bias):
+    tot = sum(v for _, v in imp) or 1.0
+    print("\n  SHAP importance  (mean |SHAP| per row, log-odds; out of fold)")
+    print(f"    {'feature':10s} {'mean|SHAP|':>10s} {'share':>6s} {'gain share':>10s}")
+    for k, v in imp:
+        g = (gain_share or {}).get(k)
+        print(f"    {k:10s} {v:10.4f} {v / tot:6.3f} "
+              + (f"{g:10.3f}" if g is not None else f"{'-':>10s}"))
+    print(f"    bias column, mean over rows: {bias:.3f}  (the base-rate log-odds)")
+
+
+def plot_shap_importance(imp, path, title):
+    import matplotlib.pyplot as plt
+    k = [n for n, _ in imp][::-1]
+    v = [x for _, x in imp][::-1]
+    fig, a = plt.subplots(figsize=(6, 0.28 * len(k) + 1.4))
+    a.barh(k, v, color=SERIES[0], height=0.7)
+    a.set_xlabel("mean |SHAP| per row  [log-odds]")
+    a.set_title(title, fontsize=9)
+    a.grid(True, axis="x", alpha=0.3)
+    a.tick_params(labelsize=8)
+    fig.tight_layout()
+    fig.savefig(path, dpi=130)
+    plt.close(fig)
+
+
+def running_band(x, y, xa, xb, npts=100, wf=1 / 20, q=(0.10, 0.90), min_n=10):
+    """Mean and quantile band of y in a sliding window of width wf*(xb - xa),
+    at npts centres in [xa, xb] (DIII-D's plot_smooth_shap).  NaN where the
+    window holds fewer than min_n points."""
+    o = np.argsort(x)
+    xs, ys = x[o], y[o]
+    xc = np.linspace(xa, xb, npts)
+    hw = wf * (xb - xa) / 2
+    lo = np.searchsorted(xs, xc - hw, "left")
+    hi = np.searchsorted(xs, xc + hw, "right")
+    mean, qa, qb = (np.full(npts, np.nan) for _ in range(3))
+    for i in range(npts):
+        if hi[i] - lo[i] >= min_n:
+            w = ys[lo[i]:hi[i]]
+            mean[i] = w.mean()
+            qa[i], qb[i] = np.quantile(w, q)
+    return xc, mean, qa, qb
+
+
+def plot_shap_dependence(X, phi, Y, names, imp, path, title, n_scatter=4000,
+                         seed=0):
+    """One page per feature, in importance order."""
+    import matplotlib.pyplot as plt
+    from matplotlib.backends.backend_pdf import PdfPages
+    rng = np.random.default_rng(seed)
+    ev = Y > 0
+    with PdfPages(path) as pdf:
+        for rank, (name, m) in enumerate(imp, 1):
+            j = names.index(name)
+            x, y = X[:, j], phi[:, j]
+            xa, xb = np.nanquantile(x, (0.01, 0.99))
+            if not xb > xa:
+                continue
+            inr = (x >= xa) & (x <= xb)
+            fig, a = plt.subplots(figsize=(6.5, 4.2))
+            bg = np.flatnonzero(inr & ~ev)
+            if bg.size > n_scatter:
+                bg = rng.choice(bg, n_scatter, replace=False)
+            a.scatter(x[bg], y[bg], s=4, color=INK3, alpha=0.25, lw=0,
+                      label=f"rows ({bg.size} drawn)")
+            e = np.flatnonzero(inr & ev)
+            a.scatter(x[e], y[e], s=14, color=SERIES[1], edgecolor="white",
+                      lw=0.6, zorder=3, label=f"event rows ({e.size})")
+            xc, mu, qa, qb = running_band(x[inr], y[inr], xa, xb)
+            a.fill_between(xc, qa, qb, color=SERIES[0], alpha=0.2, lw=0,
+                           label="10-90%")
+            a.plot(xc, mu, color=SERIES[0], lw=2, label="running mean")
+            a.axhline(0, color=INK, lw=0.8)
+            a.set_xlabel(f"{name}  (1-99% range)")
+            a.set_ylabel(f"SHAP({name})  [log-odds]")
+            a.set_title(f"{title}\n#{rank} {name}: mean |SHAP| {m:.4f}", fontsize=9)
+            a.grid(True, alpha=0.3)
+            a.legend(fontsize=7, loc="best")
+            fig.tight_layout()
+            pdf.savefig(fig)
+            plt.close(fig)
+
+
 # ---------------------------------------------------------------- shot traces
-def plot_shots(shots, oof, Y, S, T, dt, path, title):
+def plot_shots(shots, oof, Y, S, T, dt, path, title, phi=None, names=None,
+               top=4, order=None):
+    """h(t) and S(t) per shot; with phi, a panel under each holding the SHAP
+    traces of the shot's `top` features by mean |SHAP| over the shot.  A
+    feature's colour is its slot in the GLOBAL importance `order`, so it is
+    the same in every shot; past the eighth slot it is grey and dashed."""
     import matplotlib.pyplot as plt
     idx = shot_index(S)
     shots = [s for s in shots if s in idx]
     if not shots:
         return False
-    fig, axs = plt.subplots(len(shots), 1, figsize=(7, 2.2 * len(shots)),
-                            squeeze=False)
-    for a, s in zip(axs[:, 0], shots):
+    per = 2 if phi is not None else 1
+    fig, axs = plt.subplots(per * len(shots), 1,
+                            figsize=(7, (3.8 if per == 2 else 2.2) * len(shots)),
+                            squeeze=False,
+                            gridspec_kw={"height_ratios": [2.2, 1.6] * len(shots)}
+                            if per == 2 else None)
+    for i, s in enumerate(shots):
+        a = axs[per * i, 0]
         ix = idx[s]
         H = rate(oof[ix], dt)
         t = T[ix]
@@ -365,6 +482,24 @@ def plot_shots(shots, oof, Y, S, T, dt, path, title):
             lab = f"onset by {t[ev[-1]] + dt:.3f} s"
         a.set_title(f"#{s}  ({lab})", fontsize=8)
         a.tick_params(labelsize=7); b.tick_params(labelsize=7)
+        if per == 2:
+            c = axs[per * i + 1, 0]
+            F = len(names)
+            sel = np.argsort(np.mean(np.abs(phi[ix, :F]), 0))[::-1][:top]
+            rank = {n: i for i, n in enumerate(order or names)}
+            for j in sel:
+                g = rank.get(names[j], len(SERIES))
+                c.step(t, phi[ix, j], where="post", lw=1.5,
+                       color=SERIES[g] if g < len(SERIES) else INK3,
+                       ls="-" if g < len(SERIES) else "--", label=names[j])
+            c.axhline(0, color=INK, lw=0.8)
+            if ev.size:
+                c.axvline(t[ev[-1]] + dt, color="C3", ls="--", lw=1)
+            c.set_xlim(a.get_xlim())
+            c.set_ylabel("SHAP [log-odds]", fontsize=8)
+            c.legend(fontsize=7, ncol=top, loc="upper left")
+            c.grid(True, alpha=0.3)
+            c.tick_params(labelsize=7)
     axs[-1, 0].set_xlabel("time [s]")
     fig.suptitle(title, fontsize=9)
     fig.tight_layout()
@@ -397,10 +532,18 @@ def main():
     matplotlib.use("Agg")
 
     oof, Y, S, T, dt, r = load(a.pooled)
+    tag = r.get("tag") or "model"
+    os.makedirs(a.outdir, exist_ok=True)
+    with tee.report(os.path.join(a.outdir, f"{tag}_report.txt")) as rp:
+        rc = run(a, oof, Y, S, T, dt, r, tag)
+        print(f"  wrote {rp}")
+    return rc
+
+
+def run(a, oof, Y, S, T, dt, r, tag):
     p = np.nanmean(oof, 1)
     if np.isnan(p).any():
         raise SystemExit("rows without an out-of-fold prediction")
-    tag = r.get("tag") or "model"
     ctl = " [SHUFFLED-TARGET CONTROL]" if (r.get("args") or {}).get("shuffle_targets") else ""
     base = Y.mean()
     title = (f"{tag}: {os.path.basename(a.pooled)}{ctl}, {Y.size} rows, "
@@ -408,7 +551,6 @@ def main():
     print(f"  {title}")
     print(f"  {oof.shape[1]} repeat(s); base rate {base:.3e}/slice = "
           f"{rate(base, dt):.3f}/s")
-    os.makedirs(a.outdir, exist_ok=True)
     out = lambda k: os.path.join(a.outdir, f"{tag}_{k}.png")  # noqa: E731
 
     rows, tot = calibration(p, Y, a.bins)
@@ -436,6 +578,22 @@ def main():
     write_peaks(peaks, csv_path)
     print(f"\n  wrote {csv_path}")
 
+    phi, names, X = r.get("shap"), list(r.get("Xnames") or []), r.get("X")
+    if phi is not None and phi.shape[0] != Y.size:
+        print(f"\n  note: SHAP has {phi.shape[0]} rows, the table {Y.size}; ignored")
+        phi = None
+    if phi is None:
+        print("\n  no SHAP in this pickle (hazard_model --shap)")
+    else:
+        imp = shap_importance(phi, names)
+        print_shap(imp, (r.get("summary") or {}).get("gain_share"),
+                   float(np.mean(phi[:, -1])))
+        plot_shap_importance(imp, out("shap_importance"), title)
+        if X is not None:
+            dep = os.path.join(a.outdir, f"{tag}_shap_dependence.pdf")
+            plot_shap_dependence(X, phi, Y, names, imp, dep, title, seed=a.seed)
+            print(f"  wrote {dep}")
+
     shots = list(a.shots)
     if a.sample:
         rng = np.random.default_rng(a.seed)
@@ -445,9 +603,13 @@ def main():
         shots += list(rng.choice(evs, min(a.sample, len(evs)), replace=False))
         shots += list(rng.choice(cen, min(a.sample, len(cen)), replace=False))
     if shots:
-        if not plot_shots(shots, oof, Y, S, T, dt, out("shots"), title):
+        if not plot_shots(shots, oof, Y, S, T, dt, out("shots"), title,
+                          phi, names,
+                          order=[k for k, _ in imp] if phi is not None else None):
             print("  none of --shots is in the table")
-    for k in ("calibration", "aligned", "separation") + (("shots",) if shots else ()):
+    for k in ("calibration", "aligned", "separation") \
+            + (("shap_importance",) if phi is not None else ()) \
+            + (("shots",) if shots else ()):
         if os.path.exists(out(k)):
             print(f"  wrote {out(k)}")
     return 0
