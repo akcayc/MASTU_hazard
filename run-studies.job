@@ -1,0 +1,17 @@
+# Batch job for run-studies.sh, in the format of the cluster's MATLAB example.
+# Edit initialdir and notify_user, then submit from this folder with the
+# cluster's submit command for "# @" job files (llsubmit run-studies.job).
+#
+# The job does not start from a login shell: if python/pyuda need a module or
+# a virtualenv, load it in study.env (sourced by run-study.sh), e.g.
+#   module load python ; source ~/venv/bin/activate
+#
+# @ executable = /bin/bash
+# @ input = /dev/null
+# @ arguments = run-studies.sh 47000_55000 0.8 --env study.env
+# @ output = run-studies.out
+# @ error = run-studies.err
+# @ initialdir = /home/cm0459/Python/MASTU_hazard
+# @ notify_user = cm0459
+# @ notification = complete
+# @ queue

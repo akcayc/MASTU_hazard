@@ -8,6 +8,21 @@
 \usepackage{xcolor}
 \usepackage[colorlinks=true,linkcolor=blue,urlcolor=blue]{hyperref}
 \usepackage{enumitem}
+\usepackage{placeins}
+\usepackage{tikz}
+\usetikzlibrary{positioning,fit,calc,arrows.meta,decorations.pathreplacing}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\pgfdeclarelayer{b0}\pgfdeclarelayer{b1}\pgfdeclarelayer{b2}
+\pgfdeclarelayer{b3}\pgfdeclarelayer{b4}
+\pgfsetlayers{b0,b1,b2,b3,b4,main}
+% categorical palette (hazard_predict.SERIES) and text inks
+\definecolor{s0}{HTML}{2A78D6}\definecolor{s1}{HTML}{EB6834}
+\definecolor{s2}{HTML}{1BAF7A}\definecolor{s3}{HTML}{EDA100}
+\definecolor{s4}{HTML}{E87BA4}\definecolor{s5}{HTML}{008300}
+\definecolor{s6}{HTML}{4A3AA7}\definecolor{s7}{HTML}{E34948}
+\definecolor{ink}{HTML}{0B0B0B}\definecolor{inkmid}{HTML}{8A8984}
+\definecolor{inklight}{HTML}{EEEDE9}
 
 \newcommand{\code}[1]{\texttt{\small #1}}
 \newcommand{\bk}{\discretionary{}{}{}}   % zero-width break opportunity
@@ -1358,6 +1373,707 @@ analogue the pathway model of Section~3.2 degenerates to \code{rotating-only} an
 \code{uneventful}, which is workable but discards the RM$\to$LM ordering that motivates the
 two-detector design.
 \end{enumerate}
+
+%==============================================================================
+\section{The MAST-U hazard model: how the training is programmed}\label{sec:mutrain}
+%==============================================================================
+
+Stage~E above describes Erik's DIII-D code. This section is the MAST-U port,
+\code{hazard\_model.py}, read as a program. It shows what calls what, which
+loop sits inside which, how the shots are cut at each level, where the random
+numbers come from, and what each loop leaves behind. Line numbers refer to
+commit \code{4437ccf}. The reasons for each layer (why the splits are by shot,
+why \code{oof}, why only the number of trees is tuned) are in the companion
+note \code{docs/hazard\_calibration.tex}, \S2, and are not repeated here.
+
+Two differences from Stage~E come first:
+\begin{itemize}[leftmargin=2em]
+\item The objective is XGBoost's built-in \code{binary:logistic}. It has the
+  same gradient and Hessian as DIII-D's custom one, but its
+  \code{base\_score} is a probability, not log-odds.
+\item The inner (early-stopping) folds are by shot. On DIII-D they are by row.
+\end{itemize}
+
+%------------------------------------------------------------------
+\subsection{The whole program in twenty lines}
+%------------------------------------------------------------------
+
+Stripped of printing and bookkeeping, \code{run()} is the following. Every
+loop that trains a model is in this listing.
+
+\begin{footnotesize}
+\begin{verbatim}
+run(a)                                            # l.354
+  X, Y, S, T = load_table(...)                    # l.138 rows, columns, screening: once
+  rng = np.random.default_rng(seed)               # l.357 ONE stream for every split
+  [Y = rng.permutation(Y)]                        # l.383 --shuffle-targets only
+  evaluate(X, Y, S, ...)                          # l.229
+    for b in range(B):                            # l.239 LOOP 1: repeats
+      for k, TEST in enumerate(shot_folds(S, 8, rng)):    # l.240 LOOP 2: outer folds
+        TRAIN = every row not in TEST;  assert no shot on both sides
+        fit(X[TRAIN], Y[TRAIN], S[TRAIN], ...)    # l.211
+          p0    = mean(Y[TRAIN])                  #       -> base_score
+          inner = shot_folds(S[TRAIN], 3, rng)    # l.219
+          cv    = xgb.cv(..., folds=inner,        # l.222 LOOP 3: rounds,
+                         num_boost_round=1000,    #       3 boosters in lock-step
+                         early_stopping_rounds=25)
+          R     = len(cv)                         # l.224
+          bst   = xgb.train(..., num_boost_round=R)   # l.225 LOOP 3': R rounds, 1 booster
+        oof[TEST, b] = bst.predict(X[TEST])
+        folds.append({R, p0, llikl, llikl0, gain, model, train_shots})
+  summarize(folds)                                # l.286 scores, gain shares
+  [phi = oof_shap(folds, X, S, B)]                # l.269 --shap only: B*8 models
+  pickle.dump({folds, oof, Y, S, T, ..., shap, X})
+\end{verbatim}
+\end{footnotesize}
+
+\noindent
+LOOP 3 and LOOP 3$'$ are inside the xgboost library, not in our code. One
+round adds one tree to each booster being grown (``LOOP 4''). The library
+grows a tree level by level, to depth 6. At each level it builds, for every
+node and every feature, a 256-bin histogram of the rows' gradients $g=p-y$ and
+Hessians $p(1-p)$, and it takes the best split from those histograms.
+Figure~\ref{fig:nest} draws the same nest as boxes.
+
+\begin{figure}[!htb]
+\centering\renewcommand{\code}[1]{\texttt{#1}}
+\begin{tikzpicture}[font=\footnotesize,
+  op/.style={align=left, inner sep=2pt, anchor=north west},
+  ttl/.style={align=left, inner sep=2pt, anchor=north west, font=\footnotesize\bfseries},
+  mult/.style={anchor=north east, inner sep=3pt, font=\footnotesize\itshape, text=inkmid},
+  box/.style={draw=inkmid, rounded corners=2pt, inner sep=0.15cm}]
+  \def\W{15.0}
+  % level i: content starts at x = 0.3 i and is \W - 0.6 i wide
+  \node[ttl, text width=14.4cm] (t0) at (0.3,0) {\code{run()} \quad (l.\,354)};
+  \node[op, text width=14.4cm] (o0) at ($(t0.south west)+(0,-0.02)$)
+    {\code{load\_table}: rows, feature columns, screening (\code{--limits}) --- once.
+     \quad \code{rng = default\_rng(seed)}. \quad [\code{--shuffle-targets}: permute $Y$.]};
+  %
+  \node[ttl, text width=13.8cm] (t1) at ($(o0.south west)+(0.3,-0.35)$)
+    {LOOP 1 \;--- repeat $b = 1\dots B$ \quad (\code{evaluate}, l.\,239)};
+  \node[op, text width=13.8cm] (o1) at ($(t1.south west)+(0,-0.02)$)
+    {\code{shot\_folds(S, 8, rng)}: the unique shots shuffled and cut into 8 equal groups $G_1\dots G_8$.};
+  %
+  \node[ttl, text width=13.2cm] (t2) at ($(o1.south west)+(0.3,-0.35)$)
+    {LOOP 2 \;--- outer fold $k = 1\dots 8$ \quad (l.\,240)};
+  \node[op, text width=13.2cm] (o2) at ($(t2.south west)+(0,-0.02)$)
+    {TEST = rows of $G_k$, TRAIN = all other rows. \code{assert}: no shot on both sides.};
+  %
+  \node[ttl, text width=12.6cm] (t3) at ($(o2.south west)+(0.3,-0.35)$)
+    {\code{fit(X[TRAIN], Y[TRAIN], S[TRAIN])} \quad (l.\,211)};
+  \node[op, text width=12.6cm] (o3) at ($(t3.south west)+(0,-0.02)$)
+    {$p_0$ = mean of $Y$ over TRAIN $\to$ \code{base\_score}.
+     \quad \code{shot\_folds(S[TRAIN], 3, rng)}: TRAIN's shots cut into $I_1, I_2, I_3$.};
+  %
+  \node[ttl, text width=12.0cm] (t4) at ($(o3.south west)+(0.3,-0.35)$)
+    {LOOP 3 \;--- \code{xgb.cv} \quad (l.\,222)};
+  \node[op, text width=12.0cm] (o4) at ($(t4.south west)+(0,-0.02)$)
+    {for round $r = 1, 2, \dots$ (at most 1000):\\[1pt]
+     \hspace*{1.2em}for $j = 1, 2, 3$: add tree $r$ to inner booster $j$, fitted on TRAIN minus $I_j$;\\
+     \hspace*{2.4em}record its log-loss on $I_j$, rows it has not seen;\\[1pt]
+     \hspace*{1.2em}average the three; stop when the average has not improved for 25 rounds.\\[2pt]
+     Returns the curve cut at its best round: $R = \code{len(cv)}$.
+     \textbf{The three inner boosters are discarded}; only $R$ leaves.};
+  \begin{pgfonlayer}{b4}
+    \node[box, fill=s0!7, fit=(t4)(o4)] (B4) {};
+  \end{pgfonlayer}
+  \node[mult] at (B4.north east) {$3$ boosters $\times$ ($R+25$) rounds};
+  %
+  \node[ttl, text width=12.0cm] (t4b) at ($(B4.south -| t4.west)+(0,-0.25)$)
+    {LOOP 3$'$ \;--- \code{xgb.train(num\_boost\_round=R)} \quad (l.\,225)};
+  \node[op, text width=12.0cm] (o4b) at ($(t4b.south west)+(0,-0.02)$)
+    {for round $r = 1\dots R$: add tree $r$, fitted on \emph{all} of TRAIN.
+     No early stopping: there are no unused rows left to stop on.\\[1pt]
+     \textbf{This booster is the fold's model.}};
+  \begin{pgfonlayer}{b4}
+    \node[box, fill=s2!9, fit=(t4b)(o4b)] (B4b) {};
+  \end{pgfonlayer}
+  \node[mult] at (B4b.north east) {$1$ booster $\times$ $R$ rounds};
+  %
+  \begin{pgfonlayer}{b3}
+    \node[box, fill=white, fit=(t3)(o3)(B4)(B4b)] (B3) {};
+  \end{pgfonlayer}
+  \node[mult] at (B3.north east) {once per fold};
+  %
+  \node[op, text width=13.2cm] (o2b) at ($(B3.south -| t2.west)+(0,-0.2)$)
+    {Predict TEST: \code{oof[TEST, b] = bst.predict(X[TEST])}.\\
+     Append the fold record: $R$, $p_0$, test $\ell$ and $\ell^{(0)}$, gain importances,
+     the booster's bytes (\code{model}), \code{train\_shots}.};
+  \begin{pgfonlayer}{b2}
+    \node[box, fill=s7!6, fit=(t2)(o2)(B3)(o2b)] (B2) {};
+  \end{pgfonlayer}
+  \node[mult] at (B2.north east) {$\times 8$ per repeat};
+  %
+  \begin{pgfonlayer}{b1}
+    \node[box, fill=s3!10, fit=(t1)(o1)(B2)] (B1) {};
+  \end{pgfonlayer}
+  \node[mult] at (B1.north east) {$\times B$ (\code{--repeats}, default 1)};
+  %
+  \node[op, text width=14.4cm] (o0b) at ($(B1.south -| t0.west)+(0,-0.2)$)
+    {\code{summarize}: per-fold gain over the base rate, gain shares (l.\,286).\\
+     \code{--shap}: \code{oof\_shap} --- one pass over the $8B$ stored fold models, each
+     explaining its own TEST rows (l.\,269).\\
+     \code{--out}: \code{pickle.dump}; everything printed also goes to \code{<out>\_report.txt}.};
+  \begin{pgfonlayer}{b0}
+    \node[box, fill=inklight, fit=(t0)(o0)(B1)(o0b)] (B0) {};
+  \end{pgfonlayer}
+  \node[mult] at (B0.north east) {once};
+\end{tikzpicture}
+\caption{The loop nest of \code{hazard\_model.py}. Each box runs once per pass
+of the box around it; the italic note at its top right says how many times
+that is. LOOP 3 and 3$'$ run inside xgboost. Only the integer $R$ crosses from
+LOOP 3 to LOOP 3$'$.}
+\label{fig:nest}
+\end{figure}
+
+%------------------------------------------------------------------
+\subsection{How the shots are cut at each level}
+%------------------------------------------------------------------
+
+Figure~\ref{fig:cuts} follows 24 shots through one outer fold. The groupings
+are not drawn by hand. They are what \code{shot\_folds} returns for
+\code{seed=0}, called in the order \code{run()} calls it: the outer split,
+then the inner split of fold~3's TRAIN.
+
+\begin{figure}[!htb]
+\centering\renewcommand{\code}[1]{\texttt{#1}}
+\begin{tikzpicture}[
+  sq/.style={draw=white, line width=0.6pt, minimum size=0.47cm, inner sep=0pt, font=\scriptsize},
+  idle/.style={fill=inklight, text=ink},
+  trn/.style={fill=s0!35, text=ink},
+  tst/.style={fill=s7!55, text=ink},
+  val/.style={fill=s1!55, text=ink},
+  off/.style={fill=inklight!60, text=inkmid},
+  glab/.style={font=\scriptsize, text=inkmid},
+  rtitle/.style={anchor=west, font=\footnotesize, inner sep=0pt}]
+\node[rtitle] at (-0.25,0.820) {(a) repeat $b$: the 24 shots shuffled and cut into 8 groups of 3 (\texttt{shot\_folds(S, 8, rng)})};
+\node[sq,idle] at (0.000,0.000) {5};
+\node[sq,idle] at (0.530,0.000) {19};
+\node[sq,idle] at (1.060,0.000) {22};
+\node[glab] at (0.530,0.380) {$G_1$};
+\node[sq,idle] at (1.850,0.000) {3};
+\node[sq,idle] at (2.380,0.000) {11};
+\node[sq,idle] at (2.910,0.000) {12};
+\node[glab] at (2.380,0.380) {$G_2$};
+\node[sq,idle] at (3.700,0.000) {7};
+\node[sq,idle] at (4.230,0.000) {23};
+\node[sq,idle] at (4.760,0.000) {24};
+\node[glab] at (4.230,0.380) {$G_3$};
+\node[sq,idle] at (5.550,0.000) {4};
+\node[sq,idle] at (6.080,0.000) {9};
+\node[sq,idle] at (6.610,0.000) {21};
+\node[glab] at (6.080,0.380) {$G_4$};
+\node[sq,idle] at (7.400,0.000) {1};
+\node[sq,idle] at (7.930,0.000) {13};
+\node[sq,idle] at (8.460,0.000) {17};
+\node[glab] at (7.930,0.380) {$G_5$};
+\node[sq,idle] at (9.250,0.000) {8};
+\node[sq,idle] at (9.780,0.000) {14};
+\node[sq,idle] at (10.310,0.000) {20};
+\node[glab] at (9.780,0.380) {$G_6$};
+\node[sq,idle] at (11.100,0.000) {6};
+\node[sq,idle] at (11.630,0.000) {15};
+\node[sq,idle] at (12.160,0.000) {18};
+\node[glab] at (11.630,0.380) {$G_7$};
+\node[sq,idle] at (12.950,0.000) {2};
+\node[sq,idle] at (13.480,0.000) {10};
+\node[sq,idle] at (14.010,0.000) {16};
+\node[glab] at (13.480,0.380) {$G_8$};
+\node[rtitle] at (-0.25,-0.470) {(b) outer fold $k=3$: $G_3$ is TEST, the other 21 shots are TRAIN};
+\node[sq,trn] at (0.000,-1.050) {5};
+\node[sq,trn] at (0.530,-1.050) {19};
+\node[sq,trn] at (1.060,-1.050) {22};
+\node[sq,trn] at (1.850,-1.050) {3};
+\node[sq,trn] at (2.380,-1.050) {11};
+\node[sq,trn] at (2.910,-1.050) {12};
+\node[sq,tst] at (3.700,-1.050) {7};
+\node[sq,tst] at (4.230,-1.050) {23};
+\node[sq,tst] at (4.760,-1.050) {24};
+\node[sq,trn] at (5.550,-1.050) {4};
+\node[sq,trn] at (6.080,-1.050) {9};
+\node[sq,trn] at (6.610,-1.050) {21};
+\node[sq,trn] at (7.400,-1.050) {1};
+\node[sq,trn] at (7.930,-1.050) {13};
+\node[sq,trn] at (8.460,-1.050) {17};
+\node[sq,trn] at (9.250,-1.050) {8};
+\node[sq,trn] at (9.780,-1.050) {14};
+\node[sq,trn] at (10.310,-1.050) {20};
+\node[sq,trn] at (11.100,-1.050) {6};
+\node[sq,trn] at (11.630,-1.050) {15};
+\node[sq,trn] at (12.160,-1.050) {18};
+\node[sq,trn] at (12.950,-1.050) {2};
+\node[sq,trn] at (13.480,-1.050) {10};
+\node[sq,trn] at (14.010,-1.050) {16};
+\node[rtitle] at (-0.25,-1.530) {(c) \texttt{fit}: TRAIN reshuffled, cut into 3 inner groups of 7 (\texttt{shot\_folds(S[TRAIN], 3, rng)})};
+\node[sq,idle] at (0.000,-2.350) {5};
+\node[sq,idle] at (0.530,-2.350) {22};
+\node[sq,idle] at (1.060,-2.350) {3};
+\node[sq,idle] at (1.590,-2.350) {9};
+\node[sq,idle] at (2.120,-2.350) {21};
+\node[sq,idle] at (2.650,-2.350) {18};
+\node[sq,idle] at (3.180,-2.350) {16};
+\node[glab] at (1.590,-1.970) {$I_1$};
+\node[sq,idle] at (3.970,-2.350) {19};
+\node[sq,idle] at (4.500,-2.350) {12};
+\node[sq,idle] at (5.030,-2.350) {4};
+\node[sq,idle] at (5.560,-2.350) {8};
+\node[sq,idle] at (6.090,-2.350) {6};
+\node[sq,idle] at (6.620,-2.350) {15};
+\node[sq,idle] at (7.150,-2.350) {2};
+\node[glab] at (5.560,-1.970) {$I_2$};
+\node[sq,idle] at (7.940,-2.350) {11};
+\node[sq,idle] at (8.470,-2.350) {1};
+\node[sq,idle] at (9.000,-2.350) {13};
+\node[sq,idle] at (9.530,-2.350) {17};
+\node[sq,idle] at (10.060,-2.350) {14};
+\node[sq,idle] at (10.590,-2.350) {20};
+\node[sq,idle] at (11.120,-2.350) {10};
+\node[glab] at (9.530,-1.970) {$I_3$};
+\node[sq,off] at (12.260,-2.350) {7};
+\node[sq,off] at (12.790,-2.350) {23};
+\node[sq,off] at (13.320,-2.350) {24};
+\node[rtitle] at (-0.25,-2.820) {(d1) \texttt{xgb.cv}, inner booster 1: fitted on the other two groups, scored on $I_1$ every round};
+\node[sq,val] at (0.000,-3.400) {5};
+\node[sq,val] at (0.530,-3.400) {22};
+\node[sq,val] at (1.060,-3.400) {3};
+\node[sq,val] at (1.590,-3.400) {9};
+\node[sq,val] at (2.120,-3.400) {21};
+\node[sq,val] at (2.650,-3.400) {18};
+\node[sq,val] at (3.180,-3.400) {16};
+\node[sq,trn] at (3.970,-3.400) {19};
+\node[sq,trn] at (4.500,-3.400) {12};
+\node[sq,trn] at (5.030,-3.400) {4};
+\node[sq,trn] at (5.560,-3.400) {8};
+\node[sq,trn] at (6.090,-3.400) {6};
+\node[sq,trn] at (6.620,-3.400) {15};
+\node[sq,trn] at (7.150,-3.400) {2};
+\node[sq,trn] at (7.940,-3.400) {11};
+\node[sq,trn] at (8.470,-3.400) {1};
+\node[sq,trn] at (9.000,-3.400) {13};
+\node[sq,trn] at (9.530,-3.400) {17};
+\node[sq,trn] at (10.060,-3.400) {14};
+\node[sq,trn] at (10.590,-3.400) {20};
+\node[sq,trn] at (11.120,-3.400) {10};
+\node[sq,off] at (12.260,-3.400) {7};
+\node[sq,off] at (12.790,-3.400) {23};
+\node[sq,off] at (13.320,-3.400) {24};
+\node[rtitle] at (-0.25,-3.870) {(d2) \texttt{xgb.cv}, inner booster 2: fitted on the other two groups, scored on $I_2$ every round};
+\node[sq,trn] at (0.000,-4.450) {5};
+\node[sq,trn] at (0.530,-4.450) {22};
+\node[sq,trn] at (1.060,-4.450) {3};
+\node[sq,trn] at (1.590,-4.450) {9};
+\node[sq,trn] at (2.120,-4.450) {21};
+\node[sq,trn] at (2.650,-4.450) {18};
+\node[sq,trn] at (3.180,-4.450) {16};
+\node[sq,val] at (3.970,-4.450) {19};
+\node[sq,val] at (4.500,-4.450) {12};
+\node[sq,val] at (5.030,-4.450) {4};
+\node[sq,val] at (5.560,-4.450) {8};
+\node[sq,val] at (6.090,-4.450) {6};
+\node[sq,val] at (6.620,-4.450) {15};
+\node[sq,val] at (7.150,-4.450) {2};
+\node[sq,trn] at (7.940,-4.450) {11};
+\node[sq,trn] at (8.470,-4.450) {1};
+\node[sq,trn] at (9.000,-4.450) {13};
+\node[sq,trn] at (9.530,-4.450) {17};
+\node[sq,trn] at (10.060,-4.450) {14};
+\node[sq,trn] at (10.590,-4.450) {20};
+\node[sq,trn] at (11.120,-4.450) {10};
+\node[sq,off] at (12.260,-4.450) {7};
+\node[sq,off] at (12.790,-4.450) {23};
+\node[sq,off] at (13.320,-4.450) {24};
+\node[rtitle] at (-0.25,-4.920) {(d3) \texttt{xgb.cv}, inner booster 3: fitted on the other two groups, scored on $I_3$ every round};
+\node[sq,trn] at (0.000,-5.500) {5};
+\node[sq,trn] at (0.530,-5.500) {22};
+\node[sq,trn] at (1.060,-5.500) {3};
+\node[sq,trn] at (1.590,-5.500) {9};
+\node[sq,trn] at (2.120,-5.500) {21};
+\node[sq,trn] at (2.650,-5.500) {18};
+\node[sq,trn] at (3.180,-5.500) {16};
+\node[sq,trn] at (3.970,-5.500) {19};
+\node[sq,trn] at (4.500,-5.500) {12};
+\node[sq,trn] at (5.030,-5.500) {4};
+\node[sq,trn] at (5.560,-5.500) {8};
+\node[sq,trn] at (6.090,-5.500) {6};
+\node[sq,trn] at (6.620,-5.500) {15};
+\node[sq,trn] at (7.150,-5.500) {2};
+\node[sq,val] at (7.940,-5.500) {11};
+\node[sq,val] at (8.470,-5.500) {1};
+\node[sq,val] at (9.000,-5.500) {13};
+\node[sq,val] at (9.530,-5.500) {17};
+\node[sq,val] at (10.060,-5.500) {14};
+\node[sq,val] at (10.590,-5.500) {20};
+\node[sq,val] at (11.120,-5.500) {10};
+\node[sq,off] at (12.260,-5.500) {7};
+\node[sq,off] at (12.790,-5.500) {23};
+\node[sq,off] at (13.320,-5.500) {24};
+\node[rtitle] at (-0.25,-5.970) {(e) \texttt{xgb.train}: all of TRAIN for exactly $R$ rounds; then it predicts $G_3$};
+\node[sq,trn] at (0.000,-6.550) {5};
+\node[sq,trn] at (0.530,-6.550) {22};
+\node[sq,trn] at (1.060,-6.550) {3};
+\node[sq,trn] at (1.590,-6.550) {9};
+\node[sq,trn] at (2.120,-6.550) {21};
+\node[sq,trn] at (2.650,-6.550) {18};
+\node[sq,trn] at (3.180,-6.550) {16};
+\node[sq,trn] at (3.970,-6.550) {19};
+\node[sq,trn] at (4.500,-6.550) {12};
+\node[sq,trn] at (5.030,-6.550) {4};
+\node[sq,trn] at (5.560,-6.550) {8};
+\node[sq,trn] at (6.090,-6.550) {6};
+\node[sq,trn] at (6.620,-6.550) {15};
+\node[sq,trn] at (7.150,-6.550) {2};
+\node[sq,trn] at (7.940,-6.550) {11};
+\node[sq,trn] at (8.470,-6.550) {1};
+\node[sq,trn] at (9.000,-6.550) {13};
+\node[sq,trn] at (9.530,-6.550) {17};
+\node[sq,trn] at (10.060,-6.550) {14};
+\node[sq,trn] at (10.590,-6.550) {20};
+\node[sq,trn] at (11.120,-6.550) {10};
+\node[sq,tst] at (12.260,-6.550) {7};
+\node[sq,tst] at (12.790,-6.550) {23};
+\node[sq,tst] at (13.320,-6.550) {24};
+\node[glab,anchor=west] at (13.750,-6.550) {$\to$ \texttt{oof}};
+\end{tikzpicture}
+
+\medskip
+\begin{tikzpicture}[font=\footnotesize]
+  \foreach \st/\lab/\x in {s0!35/{fitted on}/0, s1!55/{held out (inner validation)}/2.4,
+      s7!55/{TEST, predicted into \code{oof}}/7.0, inklight/{not used in this step}/11.6} {
+    \fill[\st] (\x,0) rectangle ++(0.35,0.35);
+    \node[anchor=west] at (\x+0.4,0.175) {\lab};
+  }
+\end{tikzpicture}
+\caption{Shot bookkeeping for one outer fold. Each square is a whole shot (all
+of its slices); a shot is never split. The numbers are shot labels, so the
+reshuffle between (b) and (c) can be followed. The TEST shots of (b) are
+untouched in (c)--(e) until the last step. Rows (d1)--(d3) run in lock-step
+inside one \code{xgb.cv} call (Figure~\ref{fig:rounds}).}
+\label{fig:cuts}
+\end{figure}
+
+Three facts follow from the figure and the code:
+\begin{itemize}[leftmargin=2em]
+\item \textbf{The groups are equal in shots, not in rows or events.}
+  \code{np.array\_split} cuts the shuffled shot list into equal counts. Shots
+  differ in length and only some carry an event, so the per-fold event counts
+  printed by \code{hazard\_model} differ. That difference is one source of the
+  scatter of the per-fold scores.
+\item \textbf{Every row reaches} \code{oof} \textbf{once per repeat.} The 8
+  TEST groups of a repeat tile the shots, so column $b$ of \code{oof} is filled
+  exactly once (Figure~\ref{fig:oof}). The validation groups $I_j$ never
+  produce an \code{oof} entry: their only output is $R$.
+\item \textbf{TEST rows influence nothing in their own fold.} $p_0$, the inner
+  split, $R$ and the refit all use TRAIN only. The exception is
+  \code{--limits auto}, whose quantile limits are taken over the whole table
+  before LOOP~1, TEST rows included. DIII-D does the same
+  (\code{xgbDescriptorModel.py}:810--818). \code{--limits fixed}, the
+  default, does not depend on the data.
+\end{itemize}
+
+%------------------------------------------------------------------
+\subsection{LOOP 3: the round axis inside one \texorpdfstring{\texttt{xgb.cv}}{xgb.cv}}
+%------------------------------------------------------------------
+
+\code{xgb.cv} does not grow three boosters one after the other. It advances
+all three by one round, scores each on its held-out group, averages, checks the
+stopping rule, and repeats. Figure~\ref{fig:rounds} is a schematic of what it
+records.
+
+\begin{figure}[!htb]
+\centering\renewcommand{\code}[1]{\texttt{#1}}
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.92\textwidth, height=6.4cm,
+  xmin=0, xmax=150, ymin=0.095, ymax=0.20,
+  xlabel={round $r$ (= number of trees in each inner booster)},
+  ylabel={log-loss per row},
+  yticklabels={}, ytick style={draw=none},
+  axis lines=left, axis line style={inkmid},
+  tick label style={font=\footnotesize, text=inkmid},
+  label style={font=\footnotesize},
+  xtick={0,25,50,75,100,125,150},
+  legend style={draw=none, fill=none, font=\footnotesize, at={(0.5,-0.22)}, anchor=north,
+                cells={anchor=west}, /tikz/every even column/.append style={column sep=0.5cm}},
+  legend columns=3,
+  legend cell align=left,
+  clip=false]
+  % patience window
+  \fill[s3!14] (axis cs:90,0.095) rectangle (axis cs:115,0.20);
+  % three inner held-out curves
+  \addplot[inkmid, line width=0.5pt, domain=1:115, samples=80, forget plot]
+    {0.141 + 0.05*exp(-x/27) + 0.000083*x};
+  \addplot[inkmid, line width=0.5pt, domain=1:115, samples=80, forget plot]
+    {0.130 + 0.05*exp(-x/33) + 0.000080*x};
+  \addplot[inkmid, line width=0.5pt, domain=1:115, samples=80]
+    {0.134 + 0.05*exp(-x/30) + 0.000086*x};
+  \addlegendentry{one held-out group $I_j$}
+  \addplot[s0, line width=1.6pt, domain=1:115, samples=80]
+    {0.135 + 0.05*exp(-x/30) + 0.000083*x};
+  \addlegendentry{mean of the three: picks $R$}
+  \addplot[ink, line width=0.8pt, dashed, domain=1:115, samples=80]
+    {0.100 + 0.085*exp(-x/45)};
+  \addlegendentry{fitted rows}
+  % markers
+  \draw[ink, line width=0.6pt] (axis cs:90,0.095) -- (axis cs:90,0.183);
+  \node[anchor=east, font=\footnotesize] at (axis cs:89,0.176) {$R$ = best round};
+  \draw[ink, line width=0.6pt, densely dotted] (axis cs:115,0.095) -- (axis cs:115,0.165);
+  \node[anchor=west, font=\footnotesize, align=left] at (axis cs:116,0.160)
+    {\code{xgb.cv} stops\\at $R+25$};
+  \node[font=\footnotesize, text=ink, align=center] at (axis cs:102.5,0.1245)
+    {25 rounds,\\no new best};
+  \draw[decorate, decoration={brace, amplitude=4pt}, ink]
+    (axis cs:1,0.189) -- (axis cs:89,0.189)
+    node[midway, above=4pt, font=\footnotesize] {returned by \code{xgb.cv}: rounds $1\dots R$, so $R=\code{len(cv)}$};
+\end{axis}
+\end{tikzpicture}
+\caption{Schematic, not data: the shapes are drawn to show the mechanism. Each
+inner booster is fitted on two thirds of TRAIN and scored on the third it did
+not see. The loss on fitted rows keeps falling; the held-out loss falls, turns
+and rises as the trees start fitting noise. \code{xgb.cv} stops 25 rounds after
+the best mean, and keeps the curve only up to it. The refit
+(\code{xgb.train}) is then told to grow exactly $R$ trees on all of TRAIN.}
+\label{fig:rounds}
+\end{figure}
+
+Three details are verified on xgboost 3.1.2:
+\begin{itemize}[leftmargin=2em]
+\item The returned curve is cut at the best round, so \code{len(cv)} equals
+  the arg-min of the full curve plus one. On a synthetic table, a 400-round
+  \code{xgb.cv} without stopping and one with stopping gave the same $R$ and
+  the same loss at $R$.
+\item The rule stops at the \emph{first} minimum that 25 further rounds fail to
+  beat. A deeper minimum further out would not be found. If $R$ reaches 1000,
+  \code{hazard\_model} prints ``hit max rounds''.
+\item Without \code{num\_boost\_round}, \code{xgb.train} grows 10 trees. That
+  is why $R$ must be passed explicitly.
+\end{itemize}
+
+%------------------------------------------------------------------
+\subsection{How many boosters and trees one run grows}
+%------------------------------------------------------------------
+
+\begin{center}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & per outer fold & per repeat ($\times 8$) & $B=15$ (DIII-D) \\
+\midrule
+boosters grown & 4 (3 inner + 1 refit) & 32 & 480 \\
+boosters kept & 1 & 8 & 120 \\
+trees grown & $3(R+25) + R$ & $8\,[\,3(R+25)+R\,]$ & \\
+\quad e.g.\ $R=100$ & 475 & 3\,800 & 57\,000 \\
+trees kept & $R$ & $8R$ & \\
+\quad e.g.\ $R=100$ & 100 & 800 & 12\,000 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent
+$R=100$ is an example, not a measurement; $R$ differs from fold to fold and is
+printed for each. About four fifths of the trees are grown inside \code{xgb.cv}
+and thrown away. The inner boosters are each fitted on two thirds of TRAIN, so
+they cost less per tree than the refit, but they dominate the run time all the
+same.
+
+%------------------------------------------------------------------
+\subsection{What the loops leave behind: \texorpdfstring{\texttt{oof}}{oof}, and the SHAP pass}
+%------------------------------------------------------------------
+
+\begin{figure}[!htb]
+\centering\renewcommand{\code}[1]{\texttt{#1}}
+\begin{tikzpicture}
+\fill[s2] (0.00,0.000) rectangle (0.90,-0.650);
+\fill[s7] (0.00,-0.650) rectangle (0.90,-0.910);
+\fill[s0] (0.00,-0.910) rectangle (0.90,-1.170);
+\fill[s1] (0.00,-1.170) rectangle (0.90,-1.430);
+\fill[s2] (0.00,-1.430) rectangle (0.90,-1.690);
+\fill[s3] (0.00,-1.690) rectangle (0.90,-2.340);
+\fill[s5] (0.00,-2.340) rectangle (0.90,-2.990);
+\fill[s3] (0.00,-2.990) rectangle (0.90,-3.510);
+\fill[s6] (0.00,-3.510) rectangle (0.90,-3.770);
+\fill[s5] (0.00,-3.770) rectangle (0.90,-4.030);
+\fill[s1] (0.00,-4.030) rectangle (0.90,-4.420);
+\fill[s0] (0.00,-4.420) rectangle (0.90,-4.810);
+\fill[s4] (0.00,-4.810) rectangle (0.90,-5.330);
+\fill[s6] (0.00,-5.330) rectangle (0.90,-5.720);
+\fill[s4] (0.00,-5.720) rectangle (0.90,-6.110);
+\fill[s7] (0.00,-6.110) rectangle (0.90,-6.370);
+\fill[s3] (1.10,0.000) rectangle (2.00,-0.650);
+\fill[s3] (1.10,-0.650) rectangle (2.00,-0.910);
+\fill[s0] (1.10,-0.910) rectangle (2.00,-1.170);
+\fill[s7] (1.10,-1.170) rectangle (2.00,-1.430);
+\fill[s2] (1.10,-1.430) rectangle (2.00,-1.690);
+\fill[s1] (1.10,-1.690) rectangle (2.00,-2.340);
+\fill[s5] (1.10,-2.340) rectangle (2.00,-2.990);
+\fill[s6] (1.10,-2.990) rectangle (2.00,-3.510);
+\fill[s4] (1.10,-3.510) rectangle (2.00,-3.770);
+\fill[s6] (1.10,-3.770) rectangle (2.00,-4.030);
+\fill[s4] (1.10,-4.030) rectangle (2.00,-4.420);
+\fill[s0] (1.10,-4.420) rectangle (2.00,-4.810);
+\fill[s2] (1.10,-4.810) rectangle (2.00,-5.330);
+\fill[s5] (1.10,-5.330) rectangle (2.00,-5.720);
+\fill[s1] (1.10,-5.720) rectangle (2.00,-6.110);
+\fill[s7] (1.10,-6.110) rectangle (2.00,-6.370);
+\fill[s6] (2.20,0.000) rectangle (3.10,-0.650);
+\fill[s6] (2.20,-0.650) rectangle (3.10,-0.910);
+\fill[s0] (2.20,-0.910) rectangle (3.10,-1.170);
+\fill[s5] (2.20,-1.170) rectangle (3.10,-1.430);
+\fill[s2] (2.20,-1.430) rectangle (3.10,-1.690);
+\fill[s5] (2.20,-1.690) rectangle (3.10,-2.340);
+\fill[s4] (2.20,-2.340) rectangle (3.10,-2.990);
+\fill[s3] (2.20,-2.990) rectangle (3.10,-3.510);
+\fill[s1] (2.20,-3.510) rectangle (3.10,-3.770);
+\fill[s3] (2.20,-3.770) rectangle (3.10,-4.030);
+\fill[s7] (2.20,-4.030) rectangle (3.10,-4.420);
+\fill[s7] (2.20,-4.420) rectangle (3.10,-4.810);
+\fill[s2] (2.20,-4.810) rectangle (3.10,-5.330);
+\fill[s0] (2.20,-5.330) rectangle (3.10,-5.720);
+\fill[s4] (2.20,-5.720) rectangle (3.10,-6.110);
+\fill[s1] (2.20,-6.110) rectangle (3.10,-6.370);
+\draw[white,line width=0.8pt] (-0.05,-0.650) -- (3.15,-0.650);
+\node[left,font=\scriptsize] at (-0.05,-0.325) {shot 1};
+\draw[white,line width=0.8pt] (-0.05,-0.910) -- (3.15,-0.910);
+\node[left,font=\scriptsize] at (-0.05,-0.780) {shot 2};
+\draw[white,line width=0.8pt] (-0.05,-1.170) -- (3.15,-1.170);
+\node[left,font=\scriptsize] at (-0.05,-1.040) {shot 3};
+\draw[white,line width=0.8pt] (-0.05,-1.430) -- (3.15,-1.430);
+\node[left,font=\scriptsize] at (-0.05,-1.300) {shot 4};
+\draw[white,line width=0.8pt] (-0.05,-1.690) -- (3.15,-1.690);
+\node[left,font=\scriptsize] at (-0.05,-1.560) {shot 5};
+\draw[white,line width=0.8pt] (-0.05,-2.340) -- (3.15,-2.340);
+\node[left,font=\scriptsize] at (-0.05,-2.015) {shot 6};
+\draw[white,line width=0.8pt] (-0.05,-2.990) -- (3.15,-2.990);
+\node[left,font=\scriptsize] at (-0.05,-2.665) {shot 7};
+\draw[white,line width=0.8pt] (-0.05,-3.510) -- (3.15,-3.510);
+\node[left,font=\scriptsize] at (-0.05,-3.250) {shot 8};
+\draw[white,line width=0.8pt] (-0.05,-3.770) -- (3.15,-3.770);
+\node[left,font=\scriptsize] at (-0.05,-3.640) {shot 9};
+\draw[white,line width=0.8pt] (-0.05,-4.030) -- (3.15,-4.030);
+\node[left,font=\scriptsize] at (-0.05,-3.900) {shot 10};
+\draw[white,line width=0.8pt] (-0.05,-4.420) -- (3.15,-4.420);
+\node[left,font=\scriptsize] at (-0.05,-4.225) {shot 11};
+\draw[white,line width=0.8pt] (-0.05,-4.810) -- (3.15,-4.810);
+\node[left,font=\scriptsize] at (-0.05,-4.615) {shot 12};
+\draw[white,line width=0.8pt] (-0.05,-5.330) -- (3.15,-5.330);
+\node[left,font=\scriptsize] at (-0.05,-5.070) {shot 13};
+\draw[white,line width=0.8pt] (-0.05,-5.720) -- (3.15,-5.720);
+\node[left,font=\scriptsize] at (-0.05,-5.525) {shot 14};
+\draw[white,line width=0.8pt] (-0.05,-6.110) -- (3.15,-6.110);
+\node[left,font=\scriptsize] at (-0.05,-5.915) {shot 15};
+\draw[white,line width=0.8pt] (-0.05,-6.370) -- (3.15,-6.370);
+\node[left,font=\scriptsize] at (-0.05,-6.240) {shot 16};
+\def\oofbottom{-6.370}
+
+  \foreach \b in {1,2,3}
+    \node[font=\footnotesize] at ({(\b-1)*1.1+0.45}, 0.35) {$b=\b$};
+  \node[font=\footnotesize, anchor=south] at (1.55, 0.75) {\code{oof[:, b]}, $N \times B$};
+  % legend: fold colours
+  \foreach \k in {0,...,7} {
+    \fill[s\k] (4.4, {-0.6-\k*0.55}) rectangle ++(0.35,-0.35);
+    \node[anchor=west, font=\footnotesize] at (4.8, {-0.775-\k*0.55}) {predicted by outer fold \the\numexpr\k+1\relax};
+  }
+  \node[anchor=north west, font=\footnotesize, align=left, text width=5.6cm] at (8.6,-0.4)
+    {Each column is one repeat. Within a column every row is coloured once:
+     it was predicted by exactly one of that repeat's 8 fold models, the one
+     that never saw its shot. A shot keeps one colour within a column; across
+     columns it is grouped with different shots, because each repeat reshuffles.\\[4pt]
+     \code{hazard\_predict}: $\bar p_i = \frac{1}{B}\sum_b \code{oof}[i,b]$,
+     then the calibration, separation and per-shot plots.\\[4pt]
+     \code{oof\_shap}: the same $8B$ models, the same rows;
+     SHAP values averaged over the $B$ columns.};
+\end{tikzpicture}
+\caption{How \code{oof} is filled, for 16 shots and $B=3$. The fold
+assignment of each column is what \code{shot\_folds} returns for
+\code{seed=0}. Rows are grouped by shot, and the block heights stand for
+shots of different lengths.}
+\label{fig:oof}
+\end{figure}
+
+\code{oof\_shap} (l.\,269) is one loop over the $8B$ fold records. For
+each record it finds the rows whose shot is not in \code{train\_shots}. Within
+a repeat these are exactly that fold's TEST rows. It reloads the booster from
+its stored bytes and asks xgboost for the per-feature contributions
+(\code{pred\_contribs=True}, i.e.\ TreeSHAP), then adds them into a running
+sum and counts. The code then asserts that every row was counted exactly $B$
+times, and divides by $B$.
+
+\paragraph{Mean $p$ and mean log-odds are not the same average.} For one
+repeat, row $i$'s SHAP values plus the bias column sum exactly to the model's
+log-odds $f_i$, with $p_i = \sigma(f_i)$. Averaged over $B$ repeats, the SHAP
+values sum to $\bar f_i = \frac1B\sum_b f_{i,b}$. \code{hazard\_predict}'s
+hazard, however, is built from $\bar p_i = \frac1B\sum_b \sigma(f_{i,b})$,
+and in general $\sigma(\bar f_i) \neq \bar p_i$. The two agree exactly when
+$B=1$, and nearly so when the repeats agree with each other. So with $B>1$ the
+SHAP panel under a shot trace explains the mean log-odds, which is close to,
+but not identical with, the plotted hazard.
+
+%------------------------------------------------------------------
+\subsection{The random-number stream}
+%------------------------------------------------------------------
+
+There is one generator, \code{rng = default\_rng(seed)}, created once in
+\code{run()}. Every shuffle draws from it, in program order:
+
+\begin{center}\renewcommand{\code}[1]{\texttt{#1}}
+\begin{tikzpicture}[font=\footnotesize,
+  d/.style={draw=inkmid, rounded corners=1.5pt, minimum height=0.55cm, inner sep=2pt},
+  o/.style={d, fill=s3!20}, i/.style={d, fill=s0!15}, c/.style={d, fill=inklight, dashed}]
+  \node[c] (p) at (0,0) {perm.\ $Y$};
+  \node[o, right=0.15cm of p] (o1) {outer $b{=}1$};
+  \node[i, right=0.08cm of o1] (i11) {inner $k{=}1$};
+  \node[i, right=0.08cm of i11] (i12) {inner $k{=}2$};
+  \node[right=0.05cm of i12] (dd1) {$\cdots$};
+  \node[i, right=0.05cm of dd1] (i18) {inner $k{=}8$};
+  \node[o, right=0.15cm of i18] (o2) {outer $b{=}2$};
+  \node[i, right=0.08cm of o2] (i21) {inner $k{=}1$};
+  \node[right=0.05cm of i21] (dd2) {$\cdots$};
+  \draw[-{Stealth}, inkmid] ($(p.south west)+(0,-0.3)$) -- ($(dd2.south east)+(0,-0.3)$)
+    node[midway, below] {draws from \code{rng}, in order};
+  \node[above=0.05cm of p, font=\scriptsize, text=inkmid] {control only};
+\end{tikzpicture}
+\end{center}
+
+\noindent The consequences were checked on a synthetic table:
+\begin{itemize}[leftmargin=2em]
+\item \textbf{A run is reproducible from \code{--seed}.} With
+  \code{subsample = 1} and no column sampling, tree growth itself is
+  deterministic. Two runs with the same seed gave identical \code{oof}.
+\item \textbf{Repeats can be added later.} Repeat 1 of a $B=2$ run is
+  identical to the whole of a $B=1$ run with the same seed: a longer run
+  extends a shorter one and does not change it.
+\item \textbf{\code{--inner-k} does not move the outer splits.} A shuffle
+  consumes draws according to how many shots it shuffles, not how many groups
+  it cuts. Changing $k_{\rm in}$ from 3 to 5 left every fold's
+  \code{train\_shots} unchanged. Changing \code{--outer-k} changes every
+  split after the first.
+\item \textbf{\code{--shuffle-targets} changes the splits.} The permutation of
+  $Y$ is drawn first, so the control run's shot groups differ from those of
+  the real run with the same seed. Each run is valid on its own, but the two
+  are not a same-split comparison.
+\end{itemize}
+
+%------------------------------------------------------------------
+\subsection{Small print}
+%------------------------------------------------------------------
+
+\begin{itemize}[leftmargin=2em]
+\item \textbf{The inner boosters share the fold's $p_0$.} \code{fit} computes
+  $p_0$ over all of TRAIN and passes it as \code{base\_score} to
+  \code{xgb.cv}. Each inner booster therefore starts from a base rate that
+  includes its own held-out group. This is a single number per fold, shared by
+  the three boosters, and its effect on $R$ is expected to be negligible. It is
+  recorded here for completeness.
+\item \textbf{\code{--shuffle-targets} permutes $Y$ over rows, not over
+  shots.} The 1s land on random slices, so a control ``event shot'' can carry
+  several 1s, or a 1 that is not on its last slice. That is enough to destroy
+  the link between features and label, which is the purpose of the control.
+\item \textbf{Score per fold.} $\ell$ is the mean test log-likelihood per row.
+  $\ell^{(0)}$ is the same with every test row given the TRAIN base rate $p_0$.
+  Both are stored per fold, and \code{summarize} averages over the $8B$ folds.
+\item \textbf{Gain importances} are normalised to shares within each fold, then
+  averaged over folds. SHAP is computed separately, on the TEST rows only.
+\end{itemize}
+
+\FloatBarrier
 
 %==============================================================================
 \section{File map}
