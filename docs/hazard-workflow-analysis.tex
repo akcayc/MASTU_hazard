@@ -1391,7 +1391,10 @@ Two differences from Stage~E come first:
 \item The objective is XGBoost's built-in \code{binary:logistic}. It has the
   same gradient and Hessian as DIII-D's custom one, but its
   \code{base\_score} is a probability, not log-odds.
-\item The inner (early-stopping) folds are by shot. On DIII-D they are by row.
+\item The inner (early-stopping) folds are by shot by default. DIII-D's
+  outer-fold modes (\code{split\_and\_evaluate}) split them by row;
+  \code{--inner-split row} does the same, for comparison
+  (\S\ref{sec:innersplit}). This flag was added after \code{4437ccf}.
 \end{itemize}
 
 %------------------------------------------------------------------
@@ -1750,6 +1753,18 @@ untouched in (c)--(e) until the last step. Rows (d1)--(d3) run in lock-step
 inside one \code{xgb.cv} call (Figure~\ref{fig:rounds}).}
 \label{fig:cuts}
 \end{figure}
+
+\paragraph{With \texttt{--inner-split row}.}\label{sec:innersplit}
+Steps (a), (b) and (e) are unchanged. In (c), the shot shuffle is still drawn
+from \code{rng}, but it is not used: \code{xgb.cv} is called with
+\code{nfold=3} and no \code{folds=}, as in DIII-D, and cuts TRAIN's
+\emph{rows} at random with its own fixed seed (0). Slices of one shot then sit
+in both the fitted and the held-out part of (d1)--(d3). Because the shuffle
+is still drawn, the random stream advances exactly as in the default mode, and
+the outer splits of a run are the same in both modes. That was checked on a
+synthetic table: every fold's \code{train\_shots} were identical. A comparison
+of the two modes with the same seed therefore changes only the inner split.
+DIII-D's refit with one tree fewer than $R$ is \emph{not} copied.
 
 Three facts follow from the figure and the code:
 \begin{itemize}[leftmargin=2em]

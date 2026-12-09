@@ -84,6 +84,26 @@ def main():
     except AssertionError:
         check("SHAP: a wrong repeat count is caught", True)
 
+    # --inner-split row (DIII-D's xgb.cv nfold): same outer splits as shot,
+    # still beats the base rate on held-out shots
+    folds_r, oof_r = HM.evaluate(X, Y, S, par, 4, 3, 2, 300,
+                                 np.random.default_rng(5), verbose=False,
+                                 inner_split="row")
+    check("inner row split: outer splits identical to the shot split",
+          all(np.array_equal(a_["train_shots"], b_["train_shots"])
+              for a_, b_ in zip(folds2, folds_r)))
+    check("inner row split: every row predicted once per repeat",
+          np.all(np.isfinite(oof_r)))
+    gain_r = np.array([f["llikl"] - f["llikl0"] for f in folds_r])
+    check(f"inner row split beats the base (gain {gain_r.mean():.2e}/row; rounds "
+          f"row {[f['rounds'] for f in folds_r]} vs shot "
+          f"{[f['rounds'] for f in folds2]})", gain_r.mean() > 0)
+    try:
+        HM.fit(X, Y, S, par, 3, 10, np.random.default_rng(0), inner_split="rows")
+        check("inner split: a bad name is caught", False)
+    except ValueError:
+        check("inner split: a bad name is caught", True)
+
     # --features: per-shot records stacked by merge_pair.build_table
     import os, pickle, tempfile
     recs = []

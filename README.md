@@ -667,6 +667,7 @@ reconstruction quality, for screening only.
 python hazard_model.py --features feat_EPM.pickle --out hazard_EPM.pickle
 python hazard_model.py --features feat_EPM.pickle --out hazard_EPM.pickle --shap
 python hazard_model.py --features feat_EPM.pickle --shuffle-targets   # control
+python hazard_model.py --features feat_EPM.pickle --inner-split row   # DIII-D inner split
 python hazard_model.py --features feat_EPM.pickle --limits auto --set-limit nhat::5
 python hazard_model.py --table merged.pickle ...    # after pairing on EPQ
 ```
@@ -682,7 +683,9 @@ survival likelihood and p(x) = h(x)·dt.
   its objective is custom. Copying their line would anchor at the wrong rate.
 - **Folds by shot:** 8 outer test folds and 3 inner early-stopping folds,
   both split by shot, so no shot is ever on both sides. `--repeats` reruns the
-  outer split with fresh shuffles (DIII-D used 15).
+  outer split with fresh shuffles (DIII-D used 15). `--inner-split row` splits
+  the inner folds by row instead, as DIII-D's outer-fold modes do; the outer
+  splits stay the same for the same seed, so the two can be compared.
 - **Booster:** `fdp-run-study-xgb.sh`'s settings — depth 6, eta 0.10,
   λ 0.010, min_child_weight 5, hist trees; each has a flag.
 - **Rows:** EPM only, every column finite (`usable1`, chisq and error included), then screened. Labelled events on a

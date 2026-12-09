@@ -214,7 +214,7 @@ $R$ is the one quantity tuned per fold, and it must be chosen \emph{without
 touching TEST}. Hence Layer 3:
 \begin{enumerate}
 \item TRAIN's shots are split again, into 3 groups (\emph{inner} folds, also by
-  shot).
+  shot; \texttt{--inner-split row} splits rows instead, as DIII-D does).
 \item \texttt{xgb.cv} grows three boosters in lock-step, each on two thirds of
   TRAIN, and after every round records each one's log-loss on its held-out
   third. The mean of the three is the validation curve.
@@ -419,7 +419,7 @@ default (no flag) \newline \texttt{outer\_fold\_\allowbreak test\_sampler}
 outer folds & by shot & by shot \\
 \textbf{inner (early-stopping) folds}
  & \textbf{by row}: \texttt{xgb.cv(nfold=$k$)} with no \texttt{folds=}; shot-respecting only in \texttt{--full-table-model}
- & by shot \\
+ & by shot (default); by row with \texttt{--inner-split row} \\
 rounds used & \texttt{argmin} of the curve $=R-1$\,\footnotemark & $R$ \\
 objective / $f_0$ & custom $g,h$; log-odds $f_0$ & built-in; probability $f_0$ (same model) \\
 rows & complete in both EFITs, double-screened & EPM finite only; no screening yet \\
@@ -441,8 +441,10 @@ than it would on unseen shots, so $R$ comes out too large and the fold models
 are overfit. The DIII-D \emph{outer} test is still honest, because TEST shots
 never enter Layer 3. So Erik's test scores are valid; they are just the
 scores of somewhat over-grown models. The likely symptom is calibration that is
-flatter than the diagonal (\S\ref{sec:read}). The port splits by shot at both
-levels.
+flatter than the diagonal (\S\ref{sec:read}). This is an argument, not a
+measurement. The port splits by shot at both levels by default, and
+\texttt{--inner-split row} reproduces DIII-D's inner split, with the same outer
+splits for the same seed, so the two can be compared on MAST-U data.
 
 \textbf{The calibration references differ.} Erik compares the binned event
 fraction $E/C$ (a per-slice probability) with $\log(1+e^{f})=-\log(1-p)$, the

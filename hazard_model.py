@@ -27,6 +27,8 @@ What carries over from DIII-D, and what does not:
   * Shot-respecting folds.  Slices of one shot are strongly correlated, so
     every split -- the outer test folds and the inner early-stopping folds --
     is by shot, never by row.  A shot is never on both sides of a split.
+    --inner-split row splits the inner folds by row instead, as DIII-D's
+    split_and_evaluate does (xgb.cv nfold); the outer folds stay by shot.
   * Booster settings: fdp-run-study-xgb.sh's (depth 6, eta 0.10, lambda 0.010,
     min_child_weight 5), hist trees.
   * Calibration is in hazard_predict.py, and goes further than DIII-D's:
@@ -208,8 +210,16 @@ def mean_llikl(y, p):
     return float(np.mean(y * np.log(p) + (1 - y) * np.log(1 - p)))
 
 
-def fit(X, Y, S, params, inner_k, max_rounds, rng, early_stop=25):
-    """Fit on these rows; rounds chosen by shot-respecting inner CV."""
+def fit(X, Y, S, params, inner_k, max_rounds, rng, early_stop=25,
+        inner_split="shot"):
+    """Fit on these rows; rounds chosen by inner CV.
+
+    inner_split "shot": the inner folds split the shots, as the outer ones do.
+    "row": xgb.cv's own random split of the rows (nfold, seed 0), which is
+    DIII-D's split_and_evaluate; neighbouring slices of a shot then sit on
+    both sides of an inner split.  The shot shuffle is drawn from `rng` in
+    both modes, so the outer splits of a run do not depend on this choice.
+    """
     p0 = float(Y.mean())
     if not 0 < p0 < 1:
         raise SystemExit("training rows hold no events (or only events)")
@@ -219,15 +229,21 @@ def fit(X, Y, S, params, inner_k, max_rounds, rng, early_stop=25):
     for te in shot_folds(S, inner_k, rng):
         tr = np.setdiff1d(np.arange(Y.size), te)
         folds.append((tr, te))
-    cv = xgb.cv(par, d, num_boost_round=max_rounds, folds=folds,
-                early_stopping_rounds=early_stop, verbose_eval=False)
+    if inner_split == "row":
+        split = {"nfold": inner_k, "seed": 0}
+    elif inner_split == "shot":
+        split = {"folds": folds}
+    else:
+        raise ValueError(f"inner_split {inner_split!r}: shot or row")
+    cv = xgb.cv(par, d, num_boost_round=max_rounds,
+                early_stopping_rounds=early_stop, verbose_eval=False, **split)
     rounds = len(cv)            # early stopping truncates cv to the best round
     bst = xgb.train(par, d, num_boost_round=rounds)
     return bst, rounds, p0, float(cv["test-logloss-mean"].iloc[-1])
 
 
 def evaluate(X, Y, S, params, outer_k, inner_k, repeats, max_rounds, rng,
-             verbose=True):
+             verbose=True, inner_split="shot"):
     """Outer shot-respecting K-fold, `repeats` times.
 
     Returns the per-fold records and the out-of-fold predictions, one column
@@ -242,7 +258,8 @@ def evaluate(X, Y, S, params, outer_k, inner_k, repeats, max_rounds, rng,
             assert not np.intersect1d(S[tr], S[te]).size, "shot on both sides"
             t0 = time.time()
             bst, rounds, p0, cvloss = fit(X[tr], Y[tr], S[tr], params,
-                                          inner_k, max_rounds, rng)
+                                          inner_k, max_rounds, rng,
+                                          inner_split=inner_split)
             p = bst.predict(xgb.DMatrix(X[te]))
             oof[te, b] = p
             rec = {"repeat": b, "fold": k, "rounds": rounds, "cv_logloss": cvloss,
@@ -324,6 +341,10 @@ def main():
                    help="out-of-fold SHAP values, mean over repeats; stores X too")
     p.add_argument("--outer-k", type=int, default=8)
     p.add_argument("--inner-k", type=int, default=3)
+    p.add_argument("--inner-split", default="shot", choices=("shot", "row"),
+                   help="inner early-stopping folds: by shot (default), or by "
+                        "row as DIII-D's split_and_evaluate; outer splits are "
+                        "the same either way")
     p.add_argument("--repeats", type=int, default=1,
                    help="outer K-fold repeats with fresh shot splits (DIII-D: 15)")
     p.add_argument("--max-rounds", type=int, default=1000)
@@ -386,8 +407,10 @@ def run(a):
     params = dict(PARAMS, max_depth=a.max_depth, eta=a.eta, min_child_weight=
                   a.min_child_weight, nthread=a.threads, seed=a.seed)
     params["lambda"] = a.lam
+    print(f"  folds: {a.outer_k} outer by shot x {a.repeats} repeat(s); "
+          f"{a.inner_k} inner by {a.inner_split}")
     folds, oof = evaluate(X, Y, S, params, a.outer_k, a.inner_k, a.repeats,
-                          a.max_rounds, rng)
+                          a.max_rounds, rng, inner_split=a.inner_split)
     summ = summarize(folds, names, Y, d.get("dt"))
     phi = None
     if a.shap:
