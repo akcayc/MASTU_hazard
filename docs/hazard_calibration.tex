@@ -130,11 +130,19 @@ row per EPM slice). \texttt{hazard\_model.load\_table} then makes three
 choices:
 \begin{itemize}
 \item \textbf{Columns.} The 27 DIII-D descriptors. \texttt{chisq} and
-  \texttt{error} are dropped: they measure reconstruction quality and are
-  meant for screening, not for the model. \texttt{--exclude} drops more.
-\item \textbf{Rows.} Only rows with every feature finite (\texttt{usable1}).
-  Nothing is screened by value yet. That is what \texttt{feature\_diagnostics}
-  is for.
+  \texttt{error} measure reconstruction quality: they stay in the table to be
+  screened on, and are never model features. \texttt{--exclude} drops more.
+\item \textbf{Rows.} First, only rows with every column finite
+  (\texttt{usable1}, \texttt{chisq} and \texttt{error} included). Then the
+  value screening, \texttt{--limits fixed|auto|none} (default \texttt{fixed},
+  i.e.\ \texttt{tabular\_limits.MASTU\_FIXED\_LIMITS}), with any
+  \texttt{--set-limit} overrides on top. A row passes when $x>\min$ and
+  $x\le\max$ for every limit. A failing row is dropped, an event row included,
+  which leaves that shot censored a slice early. Last, the whole-shot rule (not
+  in DIII-D): a shot in which more than half the rows fail the set's
+  \texttt{nhat} limits is dropped whole. \texttt{hazard\_model} prints what
+  each limit and the shot rule removed. \texttt{feature\_diagnostics} shows the
+  distributions the limits are chosen from.
 \item \textbf{Label.} $y=1$ if the annotation's \texttt{Y}$>0$ (rotating or
   locked), otherwise $0$.
 \end{itemize}
@@ -422,7 +430,7 @@ outer folds & by shot & by shot \\
  & by shot (default); by row with \texttt{--inner-split row} \\
 rounds used & \texttt{argmin} of the curve $=R-1$\,\footnotemark & $R$ \\
 objective / $f_0$ & custom $g,h$; log-odds $f_0$ & built-in; probability $f_0$ (same model) \\
-rows & complete in both EFITs, double-screened & EPM finite only; no screening yet \\
+rows & complete in both EFITs, double-screened & EPM finite, screened on EPM alone (\texttt{--limits}, default \texttt{fixed}), then the whole-shot rule \\
 hist bins & 512 & 256 (XGBoost default) \\
 xgboost & 1.6.2 & 3.x \\
 calibration plot & 40 equal-\emph{width} bins in $f$ over its 1--99\% range, $E/C$ against $\log(1+e^{f})$ & 10 equal-\emph{count} bins in $p$, $E/n$ against $p$, Wilson intervals \\
