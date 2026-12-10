@@ -334,15 +334,21 @@ def plot_separation(pe, pc, a_uc, path, title, thr=None):
     fig, a = plt.subplots(figsize=(6, 4))
     v = np.concatenate([pe, pc])
     edges = np.geomspace(max(v.min(), EPS), v.max() * 1.01, 40)
-    a.hist(pc, edges, color="C0", alpha=0.6, density=True,
-           label=f"censored ({pc.size})")
-    a.hist(pe, edges, color="C3", alpha=0.6, density=True,
-           label=f"event ({pe.size})")
+    # fraction of each class's shots per bin: density=True would divide by the
+    # bin's width in h, which on log-spaced bins hides everything at high h
+    a.hist(pc, edges, color="C0", alpha=0.6,
+           weights=np.full(pc.size, 1 / max(pc.size, 1)),
+           label=f"censored ({pc.size} shots)")
+    a.hist(pe, edges, color="C3", alpha=0.6,
+           weights=np.full(pe.size, 1 / max(pe.size, 1)),
+           label=f"event ({pe.size} shots)")
     if thr is not None and np.isfinite(thr):
-        a.axvline(thr, color="k", ls="--", lw=1, label=f"alarm {thr:.3g}/s")
+        a.axvline(thr, color="k", ls="--", lw=1,
+                  label=f"alarm {thr:.3g}/s ({100 * (pc > thr).mean():.0f}% "
+                        f"censored, {100 * (pe > thr).mean():.0f}% event above)")
     a.set_xscale("log")
     a.set_xlabel("peak h over the shot  [1/s]")
-    a.set_ylabel("density")
+    a.set_ylabel("fraction of shots in class")
     a.set_title(f"{title}\nAUC {a_uc:.3f}", fontsize=9)
     a.legend(fontsize=8)
     fig.tight_layout()
